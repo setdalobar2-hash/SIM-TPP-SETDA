@@ -132,9 +132,11 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
     void fetchDashboard(division, tppFilter, false);
   }, [division, tppFilter, fetchDashboard]);
 
-  const loadOperatorChallenge = async () => {
+  const loadOperatorChallenge = async (preserveError = false) => {
     setChallengeLoading(true);
-    setOpError(null);
+    if (!preserveError) {
+      setOpError(null);
+    }
     try {
       const challengePayload = await fetchSihawaChallengeApi();
       setChallenge(challengePayload);
@@ -170,7 +172,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
       setChallenge(null);
     } catch (err) {
       setOpError(err instanceof Error ? err.message : 'Login Operator SIHAWA gagal.');
-      void loadOperatorChallenge();
+      void loadOperatorChallenge(true);
     } finally {
       setOpLoggingIn(false);
     }

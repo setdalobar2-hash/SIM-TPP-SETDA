@@ -24,9 +24,12 @@ const DASHBOARD_CACHE_TTL_MS = 45_000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const OPERATOR_SESSION_TTL_MS = 60 * 60 * 1000;
 
-// Scoped HTTPS agent strictly for sihawa.lombokbaratkab.go.id (government nginx omits intermediate CA)
+// Scoped HTTPS agent strictly for sihawa.lombokbaratkab.go.id:
+// - rejectUnauthorized: false (government nginx omits intermediate CA)
+// - keepAlive: false & maxCachedSessions: 0 prevent stale pooled sockets / TLS session ticket resets ("socket hang up")
 const sihawaHttpsAgent = new https.Agent({
-  keepAlive: true,
+  keepAlive: false,
+  maxCachedSessions: 0,
   rejectUnauthorized: false,
 });
 
@@ -54,6 +57,7 @@ interface OperatorSessionState {
 
 const dashboardCache = new Map<string, CacheEntry>();
 const challengeStore = new Map<string, OperatorChallengeState>();
+const inFlightChallengeIds = new Set<string>();
 const operatorSessions = new Map<string, OperatorSessionState>();
 
 const DAY_ID_MAP: Record<string, string> = {
@@ -142,6 +146,41 @@ interface HttpRawResponse {
   body: Buffer;
 }
 
+function isRetryableNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as NodeJS.ErrnoException).code || '';
+  const msg = err.message.toLowerCase();
+  if (
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNABORTED' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE' ||
+    code === 'ERR_TLS_CERT_ALTNAME_INVALID'
+  ) {
+    return true;
+  }
+  return (
+    msg.includes('socket hang up') ||
+    msg.includes('econnreset') ||
+    msg.includes('epipe') ||
+    msg.includes('stream was destroyed') ||
+    msg.includes('client network socket disconnected') ||
+    msg.includes('sihawa_socket_reset')
+  );
+}
+
+function formatSihawaNetworkError(err: unknown): Error {
+  if (isRetryableNetworkError(err)) {
+    return new Error(
+      'Koneksi ke portal sihawa.lombokbaratkab.go.id terputus sementara (reset jaringan). Silakan coba klik ulang beberapa detik lagi.'
+    );
+  }
+  if (err instanceof Error) return err;
+  return new Error('Gagal terhubung ke portal sihawa.lombokbaratkab.go.id.');
+}
+
 function requestSihawaPath(
   pathWithQuery: string,
   options?: {
@@ -159,12 +198,16 @@ function requestSihawaPath(
   const method = options?.method || 'GET';
   const maxRedirects = options?.maxRedirects ?? 3;
 
-  const execRequest = (currentPath: string, redirectsLeft: number): Promise<HttpRawResponse> =>
+  const execOnce = (currentPath: string): Promise<HttpRawResponse> =>
     new Promise((resolve, reject) => {
+      let headersReceived = false;
       const reqHeaders: Record<string, string> = {
-        'User-Agent': 'SIP-TPP-Setda-LombokBarat/1.0',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         Accept: 'text/html,application/xhtml+xml,application/json,image/*,*/*;q=0.8',
         'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'identity',
+        Connection: 'close',
         ...(options?.headers || {}),
       };
       if (options?.cookies && options.cookies.size > 0) {
@@ -178,6 +221,7 @@ function requestSihawaPath(
         {
           hostname: SIHAWA_HOST,
           port: 443,
+          family: 4,
           path: currentPath,
           method,
           agent: sihawaHttpsAgent,
@@ -185,47 +229,20 @@ function requestSihawaPath(
           timeout: REQUEST_TIMEOUT_MS,
         },
         (res) => {
+          headersReceived = true;
           const chunks: Buffer[] = [];
-          res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+          res.on('data', (chunk) =>
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+          );
+          res.on('error', (err) => reject(err));
+          res.on('aborted', () => reject(new Error('SIHAWA_SOCKET_RESET')));
           res.on('end', () => {
             const setCookies = res.headers['set-cookie'];
             if (options?.cookies && setCookies) {
               mergeCookies(options.cookies, setCookies);
             }
-            const status = res.statusCode || 0;
-            const locHeader = res.headers.location;
-            if (
-              redirectsLeft > 0 &&
-              [301, 302, 303, 307, 308].includes(status) &&
-              typeof locHeader === 'string' &&
-              locHeader.length > 0
-            ) {
-              let nextPath = '';
-              if (locHeader.startsWith('/')) {
-                nextPath = locHeader;
-              } else {
-                try {
-                  const parsed = new URL(locHeader);
-                  if (parsed.hostname === SIHAWA_HOST) {
-                    nextPath = `${parsed.pathname}${parsed.search}`;
-                  }
-                } catch {
-                  // ignore cross-host redirect
-                }
-              }
-              if (nextPath) {
-                requestSihawaPath(nextPath, {
-                  method: 'GET',
-                  cookies: options?.cookies,
-                  maxRedirects: redirectsLeft - 1,
-                })
-                  .then(resolve)
-                  .catch(reject);
-                return;
-              }
-            }
             resolve({
-              statusCode: status,
+              statusCode: res.statusCode || 0,
               finalPath: currentPath,
               headers: res.headers as Record<string, string | string[] | undefined>,
               body: Buffer.concat(chunks),
@@ -237,14 +254,69 @@ function requestSihawaPath(
       req.on('timeout', () => {
         req.destroy(new Error('Koneksi ke portal SIHAWA Lombok Barat melebihi batas waktu.'));
       });
-      req.on('error', (err) => reject(err));
+      req.on('error', (err) => {
+        if (!headersReceived && isRetryableNetworkError(err)) {
+          reject(Object.assign(new Error(err.message), { code: (err as NodeJS.ErrnoException).code, retryableBeforeResponse: true }));
+          return;
+        }
+        reject(err);
+      });
       if (options?.body && method === 'POST') {
         req.write(options.body);
       }
       req.end();
     });
 
-  return execRequest(pathWithQuery, maxRedirects);
+  const execWithRetry = async (currentPath: string, redirectsLeft: number): Promise<HttpRawResponse> => {
+    const maxAttempts = method === 'GET' ? 3 : 2;
+    let lastErr: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const res = await execOnce(currentPath);
+        const locHeader = res.headers.location;
+        if (
+          redirectsLeft > 0 &&
+          [301, 302, 303, 307, 308].includes(res.statusCode) &&
+          typeof locHeader === 'string' &&
+          locHeader.length > 0
+        ) {
+          let nextPath = '';
+          if (locHeader.startsWith('/')) {
+            nextPath = locHeader;
+          } else {
+            try {
+              const parsed = new URL(locHeader);
+              if (parsed.hostname === SIHAWA_HOST) {
+                nextPath = `${parsed.pathname}${parsed.search}`;
+              }
+            } catch {
+              // ignore cross-host redirect
+            }
+          }
+          if (nextPath) {
+            return requestSihawaPath(nextPath, {
+              method: 'GET',
+              cookies: options?.cookies,
+              maxRedirects: redirectsLeft - 1,
+            });
+          }
+        }
+        return res;
+      } catch (err) {
+        lastErr = err;
+        const retryable = isRetryableNetworkError(err);
+        if (!retryable || attempt >= maxAttempts) {
+          throw formatSihawaNetworkError(err);
+        }
+        await new Promise((r) => setTimeout(r, attempt * 280));
+      }
+    }
+
+    throw formatSihawaNetworkError(lastErr);
+  };
+
+  return execWithRetry(pathWithQuery, maxRedirects);
 }
 
 function extractJsonScript<T>(html: string, id: string, fallback: T): T {
@@ -590,28 +662,37 @@ export async function loginSihawaOperator(params: {
   if (!challenge || Date.now() > challenge.expiresAt) {
     throw new Error('Sesi captcha SIHAWA sudah kedaluwarsa. Muat ulang captcha.');
   }
-  challengeStore.delete(params.challengeId);
+  if (inFlightChallengeIds.has(params.challengeId)) {
+    throw new Error('Permintaan login sedang diproses. Mohon tunggu sebentar.');
+  }
+  inFlightChallengeIds.add(params.challengeId);
 
-  const formBody = new URLSearchParams({
-    csrfmiddlewaretoken: challenge.csrfToken,
-    username: params.username.trim(),
-    password: params.password,
-    captcha_0: challenge.captchaKey,
-    captcha_1: params.captchaText.trim(),
-  }).toString();
-
+  let res: HttpRawResponse;
   const cookies = new Map(challenge.cookies);
-  const res = await requestSihawaPath('/login/', {
-    method: 'POST',
-    cookies,
-    body: formBody,
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Referer: `${SIHAWA_ORIGIN}/login/`,
-      Origin: SIHAWA_ORIGIN,
-    },
-    maxRedirects: 2,
-  });
+  try {
+    const formBody = new URLSearchParams({
+      csrfmiddlewaretoken: challenge.csrfToken,
+      username: params.username.trim(),
+      password: params.password,
+      captcha_0: challenge.captchaKey,
+      captcha_1: params.captchaText.trim(),
+    }).toString();
+
+    res = await requestSihawaPath('/login/', {
+      method: 'POST',
+      cookies,
+      body: formBody,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Referer: `${SIHAWA_ORIGIN}/login/`,
+        Origin: SIHAWA_ORIGIN,
+      },
+      maxRedirects: 2,
+    });
+    challengeStore.delete(params.challengeId);
+  } finally {
+    inFlightChallengeIds.delete(params.challengeId);
+  }
 
   const html = res.body.toString('utf8');
   const hasSessionCookie = cookies.has('sessionid');
@@ -1495,6 +1576,9 @@ export async function fetchSihawaOperatorDailyPresence(
   let finalScope: 'DAILY_ALL_UNIT' | 'PERSONAL_HISTORY' | 'EMPTY' = 'EMPTY';
   const visitedPaths = new Set<string>();
 
+  const probeDeadlineMs = Date.now() + 22_000;
+  let dailyRouteRestricted = false;
+
   for (const target of targets) {
     if (visitedPaths.has(target.path)) continue;
     visitedPaths.add(target.path);
@@ -1504,6 +1588,15 @@ export async function fetchSihawaOperatorDailyPresence(
       syncMode === 'AUTO' &&
       finalScope === 'DAILY_ALL_UNIT' &&
       (target.path.includes('history-') || target.dateContext !== effectiveDate)
+    ) {
+      continue;
+    }
+
+    // Avoid redundant weekday fallback probes if daily-presence already redirected to login or time budget is near limit
+    if (
+      syncMode === 'AUTO' &&
+      target.dateContext !== effectiveDate &&
+      (dailyRouteRestricted || Date.now() > probeDeadlineMs)
     ) {
       continue;
     }
@@ -1520,6 +1613,9 @@ export async function fetchSihawaOperatorDailyPresence(
       (html.includes('name="captcha_0"') && html.includes('name="password"'));
 
     if (redirectedToLogin) {
+      if (target.path.includes('/presence/daily-presence/')) {
+        dailyRouteRestricted = true;
+      }
       diagnostics.push({
         path: target.path,
         finalPath: res.finalPath,
