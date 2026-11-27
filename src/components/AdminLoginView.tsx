@@ -1,75 +1,240 @@
-import React, { useState } from 'react';
-import { signInWithPopup, signOut } from 'firebase/auth';
+import React, { useEffect, useState } from 'react';
 import {
-  ShieldCheck,
-  CheckCircle2,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import {
   AlertCircle,
-  Lock,
-  Loader2,
-  Copy,
-  Check,
+  CheckCircle2,
+  Eye,
+  EyeOff,
   ExternalLink,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  User,
 } from 'lucide-react';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  getServerAuthStatus,
+  loginServerAdmin,
+  setupServerAdminPasscode,
+  type ServerAuthStatus,
+  type ServerLoginResponse,
+} from '../services/adminAuthApi';
 
 interface AdminLoginViewProps {
   notice?: string | null;
   authError?: string | null;
+  pendingVerificationEmail?: string | null;
+  onServerLoginSuccess: (session: ServerLoginResponse) => void;
+  onResendVerification?: () => Promise<void>;
+  onRecheckVerification?: () => Promise<void>;
+  onCancelPendingVerification?: () => Promise<void>;
 }
 
-export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authError }) => {
+type LoginTab = 'admin-local' | 'firebase-email';
+type EmailSubMode = 'signin' | 'signup' | 'reset';
+
+export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
+  notice,
+  authError,
+  pendingVerificationEmail,
+  onServerLoginSuccess,
+  onResendVerification,
+  onRecheckVerification,
+  onCancelPendingVerification,
+}) => {
+  const [activeTab, setActiveTab] = useState<LoginTab>(
+    pendingVerificationEmail ? 'firebase-email' : 'admin-local'
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
-  const [copiedHost, setCopiedHost] = useState(false);
-  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+
+  // Tab 1: Standard Admin Server Login (No Authorized Domains)
+  const [serverStatus, setServerStatus] = useState<ServerAuthStatus | null>(null);
+  const [checkingServer, setCheckingServer] = useState(true);
+  const [serverUnavailable, setServerUnavailable] = useState(false);
+  const [adminName, setAdminName] = useState('Operator Bagian Umum');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [isServerSubmitting, setIsServerSubmitting] = useState(false);
+
+  // Tab 2: Firebase Email & Password Login (No Authorized Domains)
+  const [emailSubMode, setEmailSubMode] = useState<EmailSubMode>('signin');
+  const [emailInput, setEmailInput] = useState('setdalobar2@gmail.com');
+  const [emailPassword, setEmailPassword] = useState('');
+  const [emailDisplayName, setEmailDisplayName] = useState('Admin Bagian Umum');
+  const [showEmailPassword, setShowEmailPassword] = useState(false);
+  const [isEmailSubmitting, setIsEmailSubmitting] = useState(false);
+  const [providerDisabledHelp, setProviderDisabledHelp] = useState(false);
+  const [isVerificationActionBusy, setIsVerificationActionBusy] = useState(false);
 
   const displayedError = errorMsg || authError || null;
-  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+  const displayedNotice = localNotice || notice || null;
+  const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
-  const handleGoogleSignIn = async () => {
-    setErrorMsg(null);
-    setUnauthorizedHost(null);
-    setIsSigningIn(true);
+  const loadServerAuthStatus = async () => {
+    setCheckingServer(true);
+    setServerUnavailable(false);
     try {
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      if (!cred.user.emailVerified) {
-        await signOut(auth);
-        setErrorMsg(
-          'Akun Google Anda belum memiliki verifikasi email. Gunakan akun Google terverifikasi.'
-        );
+      const status = await getServerAuthStatus();
+      setServerStatus(status);
+      if (status.adminName) {
+        setAdminName(status.adminName);
       }
+    } catch {
+      setServerUnavailable(true);
+      setServerStatus(null);
+    } finally {
+      setCheckingServer(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadServerAuthStatus();
+  }, []);
+
+  useEffect(() => {
+    if (pendingVerificationEmail) {
+      setActiveTab('firebase-email');
+    }
+  }, [pendingVerificationEmail]);
+
+  const handleServerAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setLocalNotice(null);
+    setProviderDisabledHelp(false);
+
+    const trimmedName = adminName.trim() || 'Operator Bagian Umum';
+    if (!adminPassword) {
+      setErrorMsg('Kata sandi admin wajib diisi.');
+      return;
+    }
+
+    const isSetup = Boolean(serverStatus?.needsSetup);
+    if (isSetup) {
+      if (adminPassword.length < 6) {
+        setErrorMsg('Kata sandi admin minimal 6 karakter.');
+        return;
+      }
+      if (adminPassword !== confirmPassword) {
+        setErrorMsg('Konfirmasi kata sandi tidak sama.');
+        return;
+      }
+    }
+
+    setIsServerSubmitting(true);
+    try {
+      const session = isSetup
+        ? await setupServerAdminPasscode(trimmedName, adminPassword)
+        : await loginServerAdmin(trimmedName, adminPassword);
+      setAdminPassword('');
+      setConfirmPassword('');
+      onServerLoginSuccess(session);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal masuk ke sistem admin.';
+      setErrorMsg(msg);
+      if (msg.includes('/api/auth')) {
+        setServerUnavailable(true);
+      }
+    } finally {
+      setIsServerSubmitting(false);
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setLocalNotice(null);
+    setProviderDisabledHelp(false);
+
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setErrorMsg('Masukkan alamat email yang valid.');
+      return;
+    }
+
+    if (emailSubMode === 'reset') {
+      setIsEmailSubmitting(true);
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        setLocalNotice(`Tautan reset kata sandi telah dikirim ke ${cleanEmail}.`);
+        setEmailSubMode('signin');
+      } catch (err: unknown) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/operation-not-allowed') {
+          setProviderDisabledHelp(true);
+          setErrorMsg('Login Email & Kata Sandi belum diaktifkan di proyek Firebase Authentication.');
+        } else if (code === 'auth/user-not-found') {
+          setErrorMsg('Email tersebut belum terdaftar.');
+        } else {
+          setErrorMsg(err instanceof Error ? err.message : 'Gagal mengirim email reset sandi.');
+        }
+      } finally {
+        setIsEmailSubmitting(false);
+      }
+      return;
+    }
+
+    if (emailPassword.length < 6) {
+      setErrorMsg('Kata sandi minimal 6 karakter.');
+      return;
+    }
+
+    setIsEmailSubmitting(true);
+    try {
+      if (emailSubMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, emailPassword);
+        if (emailDisplayName.trim()) {
+          await updateProfile(cred.user, { displayName: emailDisplayName.trim().slice(0, 120) });
+        }
+        await sendEmailVerification(cred.user);
+        setLocalNotice(
+          `Akun berhasil dibuat. Tautan verifikasi email telah dikirim ke ${cleanEmail}.`
+        );
+      } else {
+        await signInWithEmailAndPassword(auth, cleanEmail, emailPassword);
+      }
+      setEmailPassword('');
     } catch (err: unknown) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
-      const rawMessage = err instanceof Error ? err.message : String(err);
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setErrorMsg('Jendela login Google ditutup sebelum proses selesai. Silakan coba lagi.');
-      } else if (code === 'auth/popup-blocked') {
+      if (code === 'auth/operation-not-allowed') {
+        setProviderDisabledHelp(true);
         setErrorMsg(
-          'Pop-up login diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba kembali.'
+          'Provider Email/Password belum diaktifkan di Firebase Console.'
         );
-      } else if (code === 'auth/unauthorized-domain') {
-        const host = window.location.hostname;
-        setUnauthorizedHost(host);
-        setErrorMsg(
-          `Domain aplikasi (${host}) belum terdaftar di Authorized Domains Firebase Auth (${code}).`
-        );
-      } else if (code === 'auth/operation-not-allowed') {
-        setErrorMsg(
-          'Provider Google Sign-In belum diaktifkan di proyek Firebase Authentication.'
-        );
-      } else if (code === 'auth/network-request-failed') {
-        setErrorMsg('Koneksi jaringan bermasalah. Periksa internet Anda dan ulangi.');
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setErrorMsg('Email atau kata sandi tidak sesuai.');
+      } else if (code === 'auth/email-already-in-use') {
+        setErrorMsg('Email tersebut sudah terdaftar. Silakan pilih tab Masuk.');
+        setEmailSubMode('signin');
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg('Terlalu banyak percobaan login. Silakan tunggu beberapa saat.');
       } else {
-        setErrorMsg(
-          `Gagal masuk dengan akun Google${code ? ` (${code})` : ''}: ${rawMessage}`
-        );
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal masuk dengan email & kata sandi.');
       }
     } finally {
-      setIsSigningIn(false);
+      setIsEmailSubmitting(false);
     }
   };
 
@@ -118,13 +283,13 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authErro
 
             <div className="space-y-2 pt-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-sky-400">
-                Autentikasi Terverifikasi
+                Portal Admin Terpadu
               </p>
               <h1 className="text-xl sm:text-2xl font-bold text-white leading-snug">
                 Rekapitulasi Pengajuan TPP ASN
               </h1>
               <p className="text-xs text-slate-200 leading-relaxed">
-                Sistem terpadu validasi disiplin kerja, produktivitas SKP, kalkulator presensi harian, dan pelaporan Excel/PDF Sekretariat Daerah dengan sinkronisasi database cloud.
+                Sistem terpadu validasi disiplin kerja, produktivitas SKP, kalkulator presensi harian, integrasi SIHAWA, dan pelaporan Excel/PDF Legal Setda.
               </p>
             </div>
           </div>
@@ -132,10 +297,10 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authErro
           <div className="relative z-10 space-y-2.5 pt-4 border-t border-slate-800/80 text-xs text-slate-300">
             <div className="flex items-center gap-2 text-sky-300 font-semibold">
               <ShieldCheck className="h-4 w-4 shrink-0" />
-              <span>Firebase Auth &amp; Firestore</span>
+              <span>Login Langsung Tanpa Authorized Domains</span>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              Identitas operator diverifikasi melalui Google Sign-In dan seluruh data TPP periode berjalan tersimpan aman per akun di Cloud Firestore.
+              Mendukung login kata sandi Admin Bagian Umum secara langsung maupun akun Email &amp; Sandi tanpa memerlukan popup OAuth atau whitelist domain.
             </p>
             <p className="text-[11px] font-mono text-slate-400">
               Perbup No. 98/2025 · SK 100.3.3.2/348/BPKAD/2025
@@ -145,88 +310,114 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authErro
 
         {/* Right Login Column */}
         <div className="lg:col-span-3 p-6 sm:p-8 flex flex-col justify-center">
-          <div className="mb-6">
+          <div className="mb-5">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2 text-xs font-semibold text-sky-800">
                 <Lock className="h-3.5 w-3.5 shrink-0" />
-                <span>OTORITAS: SEKRETARIAT DAERAH</span>
+                <span>OTORITAS: ADMIN BAGIAN UMUM</span>
               </div>
-              <span className="text-[11px] font-mono text-slate-500">Google Sign-In</span>
+              <span className="text-[11px] font-mono text-slate-500">Login Standar</span>
             </div>
 
             <h2 className="mt-4 text-xl font-bold text-slate-900">
               Masuk ke Sistem Rekapitulasi TPP
             </h2>
-            <p className="mt-1.5 text-xs text-slate-500 leading-relaxed">
-              Gunakan akun Google Anda untuk mengakses dasbor rekapitulasi, mengelola Form Validasi, serta menyimpan perubahan data secara real-time di Firestore.
+            <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+              Pilih metode login Admin menggunakan kata sandi terenkripsi atau akun email &amp; kata sandi.
             </p>
           </div>
 
-          {notice && !displayedError && (
+          {/* Mode Tabs */}
+          <div
+            role="tablist"
+            aria-label="Metode Login Admin"
+            className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200 mb-5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'admin-local'}
+              onClick={() => {
+                setActiveTab('admin-local');
+                setErrorMsg(null);
+                setProviderDisabledHelp(false);
+              }}
+              className={`h-9 px-3 rounded-lg text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+                activeTab === 'admin-local'
+                  ? 'bg-white text-sky-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span>Login Admin</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'firebase-email'}
+              onClick={() => {
+                setActiveTab('firebase-email');
+                setErrorMsg(null);
+                setProviderDisabledHelp(false);
+              }}
+              className={`h-9 px-3 rounded-lg text-xs font-semibold transition-all inline-flex items-center justify-center gap-1.5 ${
+                activeTab === 'firebase-email'
+                  ? 'bg-white text-sky-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Mail className="h-3.5 w-3.5 shrink-0" />
+              <span>Email &amp; Sandi</span>
+            </button>
+          </div>
+
+          {displayedNotice && !displayedError && (
             <div
               role="status"
-              className="mb-5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-900 flex items-center gap-2"
+              className="mb-4 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-medium text-sky-900 flex items-center gap-2"
             >
               <CheckCircle2 className="h-4 w-4 text-sky-700 shrink-0" />
-              <span>{notice}</span>
+              <span>{displayedNotice}</span>
             </div>
           )}
 
           {displayedError && (
             <div
               role="alert"
-              className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 space-y-2.5"
+              className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 space-y-2"
             >
               <div className="flex items-start gap-2">
                 <AlertCircle className="h-4 w-4 text-rose-700 shrink-0 mt-0.5" />
                 <span className="break-words">{displayedError}</span>
               </div>
 
-              {unauthorizedHost && (
-                <div className="rounded-md border border-rose-200/80 bg-white/90 p-3 text-slate-700 space-y-2">
+              {providerDisabledHelp && (
+                <div className="rounded-md border border-rose-200/80 bg-white/95 p-3 text-slate-700 space-y-1.5">
                   <p className="font-semibold text-slate-900">
-                    Langkah Mengizinkan Domain di Firebase Console:
+                    Cara Mengaktifkan Login Email &amp; Kata Sandi di Firebase Console:
                   </p>
                   <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed">
                     <li>
-                      Buka <strong>Authentication -&gt; Settings -&gt; Authorized domains</strong> pada proyek{' '}
+                      Buka{' '}
+                      <strong>Authentication -&gt; Sign-in method</strong> pada proyek{' '}
                       <code className="font-mono text-slate-900">{firebaseConfig.projectId}</code>.
                     </li>
                     <li>
-                      Klik <strong>Add domain</strong> dan masukkan:{' '}
-                      <code className="font-mono font-semibold text-sky-800">{unauthorizedHost}</code>
+                      Pilih provider <strong>Email/Password</strong>, aktifkan tombol{' '}
+                      <strong>Enable</strong>, lalu klik <strong>Save</strong>.
                     </li>
-                    <li>Simpan perubahan, lalu tekan kembali tombol <strong>Masuk dengan Google</strong>.</li>
+                    <li>
+                      Atau gunakan tab <strong>Login Admin</strong> untuk masuk langsung tanpa konfigurasi Firebase Console.
+                    </li>
                   </ol>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(unauthorizedHost);
-                        setCopiedHost(true);
-                        setTimeout(() => setCopiedHost(false), 2500);
-                      }}
-                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
-                    >
-                      {copiedHost ? (
-                        <>
-                          <Check className="h-3 w-3 text-emerald-700" />
-                          <span>Tersalin</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>Salin Domain ({unauthorizedHost})</span>
-                        </>
-                      )}
-                    </button>
+                  <div className="pt-1">
                     <a
-                      href={firebaseAuthSettingsUrl}
+                      href={firebaseProvidersUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-sky-700 text-[11px] font-semibold text-white hover:bg-sky-800"
                     >
-                      <span>Buka Firebase Authorized Domains</span>
+                      <span>Buka Firebase Sign-in Method</span>
                       <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
@@ -235,50 +426,386 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authErro
             </div>
           )}
 
-          <div className="space-y-4">
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={isSigningIn}
-              className="w-full h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50 hover:border-slate-400 disabled:opacity-60 transition-colors inline-flex items-center justify-center gap-3 shadow-xs"
-            >
-              {isSigningIn ? (
-                <>
+          {/* TAB 1: Standard Admin Password Login */}
+          {activeTab === 'admin-local' && (
+            <div className="space-y-4">
+              {checkingServer ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-6 flex items-center justify-center gap-2.5 text-xs text-slate-600">
                   <Loader2 className="h-4 w-4 animate-spin text-sky-700" />
-                  <span>Menghubungkan ke Akun Google...</span>
-                </>
+                  <span>Memeriksa status layanan autentikasi admin...</span>
+                </div>
+              ) : serverUnavailable ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3 text-xs text-amber-900">
+                  <p className="font-semibold">
+                    Server API Admin (/api/auth) belum merespons JSON pada host ini.
+                  </p>
+                  <p className="leading-relaxed text-amber-800">
+                    Jika aplikasi berjalan di Vercel atau server Node, pastikan fungsi <code className="font-mono">/api/index</code> aktif (dan opsional atur env <code className="font-mono">ADMIN_PASSCODE</code>). Anda dapat mencoba muat ulang atau gunakan tab <strong>Email &amp; Sandi</strong>.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadServerAuthStatus()}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-amber-900 hover:bg-amber-100/60"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Coba Hubungkan Lagi</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('firebase-email')}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800"
+                    >
+                      <Mail className="h-3.5 w-3.5" />
+                      <span>Gunakan Email &amp; Sandi</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleServerAdminSubmit} className="space-y-3.5">
+                  {serverStatus?.needsSetup && (
+                    <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 space-y-1">
+                      <p className="font-semibold">Aktivasi Awal Sandi Admin Bagian Umum</p>
+                      <p className="text-[11px] leading-relaxed text-sky-800">
+                        Belum ada kata sandi admin tersimpan. Buat kata sandi admin baru (minimal 6 karakter) untuk mengaktifkan akses sistem.
+                      </p>
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="admin-name-input"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Nama Admin / Operator
+                    </label>
+                    <div className="relative">
+                      <User className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="admin-name-input"
+                        type="text"
+                        value={adminName}
+                        onChange={(e) => setAdminName(e.target.value)}
+                        placeholder="Operator Bagian Umum"
+                        maxLength={60}
+                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="admin-pass-input"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      {serverStatus?.needsSetup ? 'Buat Kata Sandi Admin' : 'Kata Sandi Admin'}
+                    </label>
+                    <div className="relative">
+                      <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="admin-pass-input"
+                        type={showAdminPassword ? 'text' : 'password'}
+                        value={adminPassword}
+                        onChange={(e) => setAdminPassword(e.target.value)}
+                        placeholder={
+                          serverStatus?.needsSetup
+                            ? 'Minimal 6 karakter'
+                            : 'Masukkan kata sandi admin'
+                        }
+                        autoComplete={
+                          serverStatus?.needsSetup ? 'new-password' : 'current-password'
+                        }
+                        required
+                        className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAdminPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                        aria-label={showAdminPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                      >
+                        {showAdminPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {serverStatus?.needsSetup && (
+                    <div>
+                      <label
+                        htmlFor="admin-pass-confirm"
+                        className="block text-xs font-semibold text-slate-700 mb-1"
+                      >
+                        Konfirmasi Kata Sandi Admin
+                      </label>
+                      <div className="relative">
+                        <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="admin-pass-confirm"
+                          type={showAdminPassword ? 'text' : 'password'}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Ulangi kata sandi admin"
+                          autoComplete="new-password"
+                          required
+                          className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isServerSubmitting}
+                    className="w-full h-11 rounded-lg bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-sm font-semibold text-white transition-colors inline-flex items-center justify-center gap-2 shadow-xs"
+                  >
+                    {isServerSubmitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Memverifikasi Sesi Admin...</span>
+                      </>
+                    ) : (
+                      <span>
+                        {serverStatus?.needsSetup
+                          ? 'Aktifkan Sandi & Masuk Sistem'
+                          : 'Masuk sebagai Admin'}
+                      </span>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 space-y-1">
+                <p className="font-semibold text-slate-800">Keamanan Sesi Terenkripsi</p>
+                <p className="leading-relaxed">
+                  Kata sandi diverifikasi langsung di server menggunakan Scrypt &amp; token sesi AES-256-GCM tanpa memerlukan Authorized Domains Firebase.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: Firebase Email & Password Login (Also No Authorized Domains) */}
+          {activeTab === 'firebase-email' && (
+            <div className="space-y-4">
+              {pendingVerificationEmail ? (
+                <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 space-y-3 text-xs text-sky-950">
+                  <p className="font-semibold text-sm">Verifikasi Email Diperlukan</p>
+                  <p className="leading-relaxed text-sky-900">
+                    Akun <code className="font-mono font-semibold">{pendingVerificationEmail}</code> sudah berhasil login, namun email belum terverifikasi. Silakan buka kotak masuk email Anda dan klik tautan verifikasi.
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {onRecheckVerification && (
+                      <button
+                        type="button"
+                        disabled={isVerificationActionBusy}
+                        onClick={async () => {
+                          setIsVerificationActionBusy(true);
+                          try {
+                            await onRecheckVerification();
+                          } finally {
+                            setIsVerificationActionBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Sudah Verifikasi, Lanjutkan</span>
+                      </button>
+                    )}
+                    {onResendVerification && (
+                      <button
+                        type="button"
+                        disabled={isVerificationActionBusy}
+                        onClick={async () => {
+                          setIsVerificationActionBusy(true);
+                          try {
+                            await onResendVerification();
+                            setLocalNotice('Email verifikasi telah dikirim ulang.');
+                          } finally {
+                            setIsVerificationActionBusy(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-sky-300 bg-white text-xs font-semibold text-sky-900 hover:bg-sky-100/70 disabled:opacity-60"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>Kirim Ulang Verifikasi</span>
+                      </button>
+                    )}
+                    {onCancelPendingVerification && (
+                      <button
+                        type="button"
+                        disabled={isVerificationActionBusy}
+                        onClick={() => void onCancelPendingVerification()}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Ganti Akun
+                      </button>
+                    )}
+                  </div>
+                </div>
               ) : (
                 <>
-                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                    />
-                  </svg>
-                  <span>Masuk dengan Google</span>
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailSubMode('signin');
+                        setErrorMsg(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-semibold ${
+                        emailSubMode === 'signin'
+                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Masuk
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailSubMode('signup');
+                        setErrorMsg(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-semibold ${
+                        emailSubMode === 'signup'
+                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Daftar Akun
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmailSubMode('reset');
+                        setErrorMsg(null);
+                      }}
+                      className={`px-2.5 py-1 rounded-md font-semibold ${
+                        emailSubMode === 'reset'
+                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Reset Sandi
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleEmailAuthSubmit} className="space-y-3.5">
+                    {emailSubMode === 'signup' && (
+                      <div>
+                        <label
+                          htmlFor="firebase-display-name"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Nama Operator
+                        </label>
+                        <input
+                          id="firebase-display-name"
+                          type="text"
+                          value={emailDisplayName}
+                          onChange={(e) => setEmailDisplayName(e.target.value)}
+                          placeholder="Admin Bagian Umum"
+                          maxLength={120}
+                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="firebase-email-input"
+                        className="block text-xs font-semibold text-slate-700 mb-1"
+                      >
+                        Email Admin
+                      </label>
+                      <div className="relative">
+                        <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="firebase-email-input"
+                          type="email"
+                          value={emailInput}
+                          onChange={(e) => setEmailInput(e.target.value)}
+                          placeholder="setdalobar2@gmail.com"
+                          autoComplete="email"
+                          required
+                          className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {emailSubMode !== 'reset' && (
+                      <div>
+                        <label
+                          htmlFor="firebase-password-input"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Kata Sandi
+                        </label>
+                        <div className="relative">
+                          <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="firebase-password-input"
+                            type={showEmailPassword ? 'text' : 'password'}
+                            value={emailPassword}
+                            onChange={(e) => setEmailPassword(e.target.value)}
+                            placeholder="Minimal 6 karakter"
+                            autoComplete={
+                              emailSubMode === 'signup' ? 'new-password' : 'current-password'
+                            }
+                            required
+                            className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowEmailPassword((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                            aria-label={showEmailPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                          >
+                            {showEmailPassword ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={isEmailSubmitting}
+                      className="w-full h-11 rounded-lg bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-sm font-semibold text-white transition-colors inline-flex items-center justify-center gap-2 shadow-xs"
+                    >
+                      {isEmailSubmitting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <span>Memproses...</span>
+                        </>
+                      ) : (
+                        <span>
+                          {emailSubMode === 'signin'
+                            ? 'Masuk dengan Email & Sandi'
+                            : emailSubMode === 'signup'
+                              ? 'Daftarkan Akun Email'
+                              : 'Kirim Email Reset Sandi'}
+                        </span>
+                      )}
+                    </button>
+                  </form>
                 </>
               )}
-            </button>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 space-y-1">
-              <p className="font-semibold text-slate-800">Keamanan &amp; Persistensi Data</p>
-              <p className="leading-relaxed">
-                Akses data dilindungi oleh aturan keamanan Firestore dan terisolasi per akun operator yang telah terverifikasi.
-              </p>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 space-y-1">
+                <p className="font-semibold text-slate-800">Cloud Firestore (Tanpa Authorized Domains)</p>
+                <p className="leading-relaxed">
+                  Login Email &amp; Kata Sandi berjalan langsung di semua domain (termasuk Vercel) dan menyinkronkan data TPP ke Cloud Firestore setelah provider Email/Password diaktifkan di Firebase Console.
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

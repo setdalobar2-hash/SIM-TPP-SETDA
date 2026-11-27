@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
 import {
   ActiveTab,
   AuditLogEntry,
@@ -39,6 +39,16 @@ import {
   upsertEmployeeDoc,
   type UserProfileContext,
 } from './services/firestoreService';
+import {
+  fetchServerAuditLogs,
+  fetchServerDeadlineSettings,
+  fetchServerPaguSettings,
+  logoutServerAdmin,
+  postServerAuditLog,
+  updateServerDeadlineSettings,
+  updateServerPaguSettings,
+  type ServerLoginResponse,
+} from './services/adminAuthApi';
 import { AdminLoginView } from './components/AdminLoginView';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -63,6 +73,9 @@ function getDefaultActivePeriodId(list: PeriodReport[]): string {
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfileContext | null>(null);
+  const [sessionMode, setSessionMode] = useState<'firebase' | 'server' | null>(null);
+  const [serverToken, setServerToken] = useState<string | null>(null);
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [isWorkspaceSyncing, setIsWorkspaceSyncing] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -98,25 +111,33 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
       if (!fbUser) {
-        setUserProfile(null);
-        setPersistedPeriodIds(new Set());
-        setPeriods(createInitialPeriods());
-        setAuditLogs([]);
+        setPendingVerificationEmail(null);
+        setSessionMode((prev) => {
+          if (prev === 'server') return prev;
+          setUserProfile(null);
+          setPersistedPeriodIds(new Set());
+          setPeriods(createInitialPeriods());
+          setAuditLogs([]);
+          return null;
+        });
         setIsWorkspaceSyncing(false);
         setAuthReady(true);
         return;
       }
 
       if (!fbUser.emailVerified) {
-        await signOut(auth);
         if (!active) return;
         setUserProfile(null);
-        setAuthNotice('Email akun Google belum terverifikasi.');
+        setSessionMode(null);
+        setPendingVerificationEmail(fbUser.email || 'akun-anda');
+        setAuthNotice(null);
         setIsWorkspaceSyncing(false);
         setAuthReady(true);
         return;
       }
 
+      setPendingVerificationEmail(null);
+      setServerToken(null);
       setIsWorkspaceSyncing(true);
       setAuthReady(true);
       setAuthError(null);
@@ -124,6 +145,7 @@ export default function App() {
         const profile = await syncUserProfile(fbUser);
         if (!active) return;
         setAuthNotice(null);
+        setSessionMode('firebase');
         setUserProfile(profile);
         setIsWorkspaceSyncing(false);
 
@@ -147,8 +169,9 @@ export default function App() {
         }
         if (!active) return;
         setAuthError(
-          `Autentikasi Google berhasil, namun sinkronisasi profil Firestore gagal: ${readable}`
+          `Login berhasil, namun sinkronisasi profil Firestore gagal: ${readable}`
         );
+        setSessionMode(null);
         setUserProfile(null);
         setIsWorkspaceSyncing(false);
       }
@@ -162,7 +185,7 @@ export default function App() {
 
   // Attach Firestore real-time listeners only after Firebase Auth is ready & authenticated
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile || sessionMode !== 'firebase') return;
     const uid = userProfile.uid;
 
     const unsubPeriods = subscribeWorkspacePeriods(uid, (cloudHeaders) => {
@@ -217,7 +240,7 @@ export default function App() {
   // Subscribe to employees and dailyLogs of the currently active period when persisted in Firestore
   const isActivePeriodPersisted = persistedPeriodIds.has(activePeriodId);
   useEffect(() => {
-    if (!authReady || !userProfile || !isActivePeriodPersisted) return;
+    if (!authReady || !userProfile || sessionMode !== 'firebase' || !isActivePeriodPersisted) return;
     const uid = userProfile.uid;
 
     const unsubDetails = subscribePeriodDetails(
@@ -266,6 +289,31 @@ export default function App() {
     [calculated]
   );
 
+  const handleServerLoginSuccess = useCallback((session: ServerLoginResponse) => {
+    setAuthError(null);
+    setAuthNotice(null);
+    setPendingVerificationEmail(null);
+    setServerToken(session.token);
+    setSessionMode('server');
+    setUserProfile({
+      uid: 'admin-server',
+      displayName: session.adminName || 'Operator Bagian Umum',
+      email: '',
+      role: 'ADMIN BAGIAN UMUM',
+    });
+    setAuthReady(true);
+
+    void Promise.all([
+      fetchServerAuditLogs(session.token).catch(() => []),
+      fetchServerPaguSettings(session.token).catch(() => null),
+      fetchServerDeadlineSettings(session.token).catch(() => null),
+    ]).then(([logs, pagu, deadline]) => {
+      if (logs.length > 0) setAuditLogs(logs);
+      if (pagu) setPaguSettings(pagu);
+      if (deadline) setDeadlineSettings(deadline);
+    });
+  }, []);
+
   const recordAudit = useCallback(
     async (payload: {
       employeeId?: string;
@@ -276,7 +324,7 @@ export default function App() {
       fieldSummary: string;
     }) => {
       if (!userProfile) return;
-      await appendAuditLogDoc(userProfile.uid, {
+      const entryPayload: Omit<AuditLogEntry, 'id' | 'timestamp'> = {
         actorRole: 'ADMIN BAGIAN UMUM',
         actorName: userProfile.displayName,
         employeeId: payload.employeeId,
@@ -285,14 +333,42 @@ export default function App() {
         periodLabel: payload.periodLabel,
         action: payload.action,
         fieldSummary: payload.fieldSummary,
-      });
+      };
+      if (sessionMode === 'firebase') {
+        await appendAuditLogDoc(userProfile.uid, entryPayload);
+        return;
+      }
+      if (sessionMode === 'server' && serverToken) {
+        try {
+          const created = await postServerAuditLog(serverToken, entryPayload);
+          setAuditLogs((prev) => [created, ...prev].slice(0, 500));
+        } catch {
+          // fallback local entry if server audit write fails
+          setAuditLogs((prev) => [
+            {
+              ...entryPayload,
+              id: `aud-${Date.now()}`,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev,
+          ]);
+        }
+      }
     },
-    [userProfile]
+    [userProfile, sessionMode, serverToken]
   );
 
   const handleLogout = async () => {
-    await signOut(auth);
+    if (sessionMode === 'server' && serverToken) {
+      await logoutServerAdmin(serverToken);
+    }
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+    setServerToken(null);
+    setSessionMode(null);
     setUserProfile(null);
+    setPendingVerificationEmail(null);
     setAuditLogs([]);
     setActiveTab('dashboard');
     setIsMobileMenuOpen(false);
@@ -329,7 +405,7 @@ export default function App() {
       return { ...p, employees: nextEmployees, dailyLogs: nextLogs };
     });
 
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void upsertEmployeeDoc(
         userProfile.uid,
         activePeriod,
@@ -395,7 +471,7 @@ export default function App() {
       employees: renumbered,
     }));
 
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void deleteEmployeeDoc(userProfile.uid, activePeriod.id, id).then(() =>
         batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, renumbered)
       );
@@ -432,7 +508,7 @@ export default function App() {
       },
     }));
 
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void upsertDailyLogDoc(userProfile.uid, activePeriod, employeeId, updatedEmpLogs);
     }
 
@@ -461,7 +537,7 @@ export default function App() {
 
     updateActivePeriod((p) => ({ ...p, employees: nextEmployees }));
 
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, nextEmployees);
     }
 
@@ -527,7 +603,7 @@ export default function App() {
       setPeriods((prevList) =>
         prevList.map((p) => (p.id === targetId ? updatedOrCreatedPeriod : p))
       );
-      if (userProfile) {
+      if (userProfile && sessionMode === 'firebase') {
         const touchedIds = new Set(
           parsed
             .map((item) =>
@@ -585,7 +661,7 @@ export default function App() {
           a.tahun !== b.tahun ? b.tahun - a.tahun : b.bulan - a.bulan
         )
       );
-      if (userProfile) {
+      if (userProfile && sessionMode === 'firebase') {
         void persistFullPeriodToFirestore(userProfile.uid, updatedOrCreatedPeriod);
       }
     }
@@ -630,7 +706,7 @@ export default function App() {
     const updatedEmp = updatedList.find((e) => e.id === issue.employeeId);
     updateActivePeriod((p) => ({ ...p, employees: updatedList }));
 
-    if (userProfile && updatedEmp) {
+    if (userProfile && sessionMode === 'firebase' && updatedEmp) {
       void upsertEmployeeDoc(userProfile.uid, activePeriod, updatedEmp);
     }
 
@@ -665,7 +741,7 @@ export default function App() {
 
     updateActivePeriod((p) => ({ ...p, employees: updatedEmployees }));
 
-    if (userProfile && modifiedOnly.length > 0) {
+    if (userProfile && sessionMode === 'firebase' && modifiedOnly.length > 0) {
       void batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, modifiedOnly);
     }
 
@@ -684,7 +760,7 @@ export default function App() {
       ...p,
       signatories: sig,
     }));
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void updatePeriodSignatoriesDoc(userProfile.uid, activePeriod, sig);
     }
   };
@@ -698,7 +774,7 @@ export default function App() {
       ...p,
       signatories: nextSig,
     }));
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void updatePeriodSignatoriesDoc(userProfile.uid, activePeriod, nextSig);
     }
     void recordAudit({
@@ -751,7 +827,7 @@ export default function App() {
       )
     );
     setActivePeriodId(targetId);
-    if (userProfile) {
+    if (userProfile && sessionMode === 'firebase') {
       void persistFullPeriodToFirestore(userProfile.uid, newPeriod);
     }
   };
@@ -771,12 +847,24 @@ export default function App() {
 
   const handleUpdatePaguSettings = async (next: { monthlyPagu: number; yearlyPagu: number }) => {
     if (!userProfile) return;
-    const saved = await savePaguSettingDoc(
-      userProfile.uid,
-      `${userProfile.role} (${userProfile.displayName})`,
-      next.monthlyPagu,
-      next.yearlyPagu
-    );
+    let saved: PaguAnggaranConfig;
+    if (sessionMode === 'firebase') {
+      saved = await savePaguSettingDoc(
+        userProfile.uid,
+        `${userProfile.role} (${userProfile.displayName})`,
+        next.monthlyPagu,
+        next.yearlyPagu
+      );
+    } else if (sessionMode === 'server' && serverToken) {
+      saved = await updateServerPaguSettings(serverToken, next.monthlyPagu, next.yearlyPagu);
+    } else {
+      saved = {
+        monthlyPagu: Math.round(next.monthlyPagu),
+        yearlyPagu: Math.round(next.yearlyPagu),
+        updatedAt: new Date().toISOString(),
+        updatedBy: userProfile.displayName,
+      };
+    }
     setPaguSettings(saved);
     void recordAudit({
       employeeName: 'Konfigurasi Pagu Anggaran DPA',
@@ -794,11 +882,22 @@ export default function App() {
     note: string;
   }) => {
     if (!userProfile) return;
-    const saved = await saveDeadlineSettingDoc(
-      userProfile.uid,
-      `${userProfile.role} (${userProfile.displayName})`,
-      next
-    );
+    let saved: DeadlineConfig;
+    if (sessionMode === 'firebase') {
+      saved = await saveDeadlineSettingDoc(
+        userProfile.uid,
+        `${userProfile.role} (${userProfile.displayName})`,
+        next
+      );
+    } else if (sessionMode === 'server' && serverToken) {
+      saved = await updateServerDeadlineSettings(serverToken, next);
+    } else {
+      saved = {
+        ...next,
+        updatedAt: new Date().toISOString(),
+        updatedBy: userProfile.displayName,
+      };
+    }
     setDeadlineSettings(saved);
     void recordAudit({
       employeeName: 'Konfigurasi Deadline Pengajuan TPP',
@@ -824,16 +923,54 @@ export default function App() {
         />
         <div className="relative z-10 rounded-xl border border-white/15 bg-slate-950/80 backdrop-blur-md px-6 py-4 text-slate-100 text-sm font-medium shadow-xl">
           {isWorkspaceSyncing
-            ? 'Menyelaraskan database Firestore & sesi Google Auth...'
-            : 'Memeriksa sesi Google Auth SIP-TPP Setda Lombok Barat...'}
+            ? 'Menyelaraskan database Firestore & sesi Admin...'
+            : 'Memeriksa sesi SIP-TPP Setda Lombok Barat...'}
         </div>
       </div>
     );
   }
 
-  // Firebase Google Sign-In Gate
+  // Standard Admin & Email/Password Sign-In Gate (No Authorized Domains)
   if (!userProfile) {
-    return <AdminLoginView notice={authNotice} authError={authError} />;
+    return (
+      <AdminLoginView
+        notice={authNotice}
+        authError={authError}
+        pendingVerificationEmail={pendingVerificationEmail}
+        onServerLoginSuccess={handleServerLoginSuccess}
+        onResendVerification={async () => {
+          if (auth.currentUser) {
+            await sendEmailVerification(auth.currentUser);
+          }
+        }}
+        onRecheckVerification={async () => {
+          if (!auth.currentUser) return;
+          await auth.currentUser.reload();
+          if (auth.currentUser.emailVerified) {
+            setPendingVerificationEmail(null);
+            setIsWorkspaceSyncing(true);
+            try {
+              const profile = await syncUserProfile(auth.currentUser);
+              setSessionMode('firebase');
+              setUserProfile(profile);
+              const baseline = createInitialPeriods();
+              void ensureWorkspaceInitialized(profile.uid, profile.displayName, baseline).catch(
+                (err) => console.error('Background workspace initialization error:', err)
+              );
+            } finally {
+              setIsWorkspaceSyncing(false);
+            }
+          } else {
+            setAuthError('Email belum terverifikasi. Klik tautan verifikasi di kotak masuk email Anda terlebih dahulu.');
+          }
+        }}
+        onCancelPendingVerification={async () => {
+          await signOut(auth);
+          setPendingVerificationEmail(null);
+          setAuthError(null);
+        }}
+      />
+    );
   }
 
   const sectionBannerTitles: Record<Exclude<ActiveTab, 'dashboard'>, { title: string; subtitle: string }> = {
