@@ -1,7 +1,17 @@
 import React, { useState } from 'react';
 import { signInWithPopup, signOut } from 'firebase/auth';
-import { ShieldCheck, CheckCircle2, AlertCircle, Lock, Loader2 } from 'lucide-react';
+import {
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
+  Lock,
+  Loader2,
+  Copy,
+  Check,
+  ExternalLink,
+} from 'lucide-react';
 import { auth, googleAuthProvider } from '../lib/firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 interface AdminLoginViewProps {
   notice?: string | null;
@@ -10,12 +20,16 @@ interface AdminLoginViewProps {
 
 export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authError }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
 
   const displayedError = errorMsg || authError || null;
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
+    setUnauthorizedHost(null);
     setIsSigningIn(true);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
@@ -38,8 +52,10 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authErro
           'Pop-up login diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba kembali.'
         );
       } else if (code === 'auth/unauthorized-domain') {
+        const host = window.location.hostname;
+        setUnauthorizedHost(host);
         setErrorMsg(
-          `Domain aplikasi (${window.location.hostname}) belum terdaftar di Authorized Domains Firebase Auth (${code}).`
+          `Domain aplikasi (${host}) belum terdaftar di Authorized Domains Firebase Auth (${code}).`
         );
       } else if (code === 'auth/operation-not-allowed') {
         setErrorMsg(
@@ -159,10 +175,63 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({ notice, authErro
           {displayedError && (
             <div
               role="alert"
-              className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 flex items-start gap-2"
+              className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 space-y-2.5"
             >
-              <AlertCircle className="h-4 w-4 text-rose-700 shrink-0 mt-0.5" />
-              <span className="break-words">{displayedError}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 text-rose-700 shrink-0 mt-0.5" />
+                <span className="break-words">{displayedError}</span>
+              </div>
+
+              {unauthorizedHost && (
+                <div className="rounded-md border border-rose-200/80 bg-white/90 p-3 text-slate-700 space-y-2">
+                  <p className="font-semibold text-slate-900">
+                    Langkah Mengizinkan Domain di Firebase Console:
+                  </p>
+                  <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed">
+                    <li>
+                      Buka <strong>Authentication -&gt; Settings -&gt; Authorized domains</strong> pada proyek{' '}
+                      <code className="font-mono text-slate-900">{firebaseConfig.projectId}</code>.
+                    </li>
+                    <li>
+                      Klik <strong>Add domain</strong> dan masukkan:{' '}
+                      <code className="font-mono font-semibold text-sky-800">{unauthorizedHost}</code>
+                    </li>
+                    <li>Simpan perubahan, lalu tekan kembali tombol <strong>Masuk dengan Google</strong>.</li>
+                  </ol>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(unauthorizedHost);
+                        setCopiedHost(true);
+                        setTimeout(() => setCopiedHost(false), 2500);
+                      }}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-800 hover:bg-slate-100"
+                    >
+                      {copiedHost ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-700" />
+                          <span>Tersalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Salin Domain ({unauthorizedHost})</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={firebaseAuthSettingsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded bg-sky-700 text-[11px] font-semibold text-white hover:bg-sky-800"
+                    >
+                      <span>Buka Firebase Authorized Domains</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
