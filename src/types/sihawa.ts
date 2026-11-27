@@ -106,6 +106,7 @@ export interface SihawaParsedDailyRow {
 export type SihawaSyncMode =
   | 'AUTO'
   | 'DAILY_UNIT'
+  | 'REDUCE_PRESENCE'
   | 'HISTORY_CURRENT'
   | 'HISTORY_PREVIOUS';
 
@@ -118,6 +119,8 @@ export interface SihawaEndpointDiagnostic {
   rowCount: number;
   headersSample: string[];
   detectedAjaxUrls: string[];
+  formFields?: string[];
+  bodySnippet?: string;
 }
 
 export interface SihawaDailySyncResult {

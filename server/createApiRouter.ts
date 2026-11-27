@@ -737,6 +737,7 @@ export function mountApiRoutes(app: Express): void {
       const rawMode = req.body?.syncMode;
       const syncMode =
         rawMode === 'DAILY_UNIT' ||
+        rawMode === 'REDUCE_PRESENCE' ||
         rawMode === 'HISTORY_CURRENT' ||
         rawMode === 'HISTORY_PREVIOUS' ||
         rawMode === 'AUTO'

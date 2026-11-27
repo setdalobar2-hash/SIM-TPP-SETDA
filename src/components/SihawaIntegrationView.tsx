@@ -61,6 +61,24 @@ function normalizeNameForMatch(val: string): string {
     .trim();
 }
 
+function getWitaTodayIso(): string {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function getPreviousWeekdayIso(dateIso: string): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(dateIso)
+    ? new Date(`${dateIso}T12:00:00Z`)
+    : new Date(`${getWitaTodayIso()}T12:00:00Z`);
+  for (let i = 0; i < 7; i += 1) {
+    base.setUTCDate(base.getUTCDate() - 1);
+    const day = base.getUTCDay();
+    if (day !== 0 && day !== 6) {
+      return base.toISOString().slice(0, 10);
+    }
+  }
+  return base.toISOString().slice(0, 10);
+}
+
 export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
   period,
   onNavigate,
@@ -85,7 +103,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
 
   const [syncCategory, setSyncCategory] = useState<'ALL' | 'PNS' | 'PPPK'>('ALL');
   const [syncMode, setSyncMode] = useState<SihawaSyncMode>('AUTO');
-  const [syncDate, setSyncDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [syncDate, setSyncDate] = useState<string>(() => getWitaTodayIso());
   const [syncLoading, setSyncLoading] = useState<boolean>(false);
   const [syncResult, setSyncResult] = useState<SihawaDailySyncResult | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -158,8 +176,19 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
     }
   };
 
-  const handleFetchDailyPresence = async () => {
+  const handleFetchDailyPresence = async (
+    overrideMode?: SihawaSyncMode,
+    overrideDate?: string
+  ) => {
     if (!opSession) return;
+    const targetMode = overrideMode ?? syncMode;
+    const targetDate = overrideDate ?? syncDate;
+    if (overrideMode && overrideMode !== syncMode) {
+      setSyncMode(overrideMode);
+    }
+    if (overrideDate && overrideDate !== syncDate) {
+      setSyncDate(overrideDate);
+    }
     setSyncLoading(true);
     setOpError(null);
     setSyncNotice(null);
@@ -167,8 +196,8 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
       const result = await fetchSihawaDailyApi({
         sessionId: opSession.sessionId,
         category: syncCategory,
-        dateIso: syncDate,
-        syncMode,
+        dateIso: targetDate,
+        syncMode: targetMode,
       });
       setSyncResult(result);
     } catch (err) {
@@ -889,6 +918,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                 >
                   <option value="AUTO">Otomatis (Unit &amp; Riwayat Pribadi)</option>
                   <option value="DAILY_UNIT">Presensi Harian Unit (Operator)</option>
+                  <option value="REDUCE_PRESENCE">Rekap Potongan Presensi (Reduce)</option>
                   <option value="HISTORY_CURRENT">Riwayat Bulan Ini (Pegawai)</option>
                   <option value="HISTORY_PREVIOUS">Riwayat Bulan Lalu (Pegawai)</option>
                 </select>
@@ -971,44 +1001,146 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                   </p>
                 )}
 
-                {syncResult.rows.length > 0 ? (
-                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
-                          <th className="py-2.5 px-3">Nama / NIP</th>
-                          <th className="py-2.5 px-3 font-mono">Tanggal</th>
-                          <th className="py-2.5 px-3">Kategori</th>
-                          <th className="py-2.5 px-3 font-mono">Datang</th>
-                          <th className="py-2.5 px-3 font-mono">Pulang</th>
-                          <th className="py-2.5 px-3">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {syncResult.rows.slice(0, 80).map((r, i) => (
-                          <tr key={`${r.nip}-${r.nama}-${r.tanggal}-${i}`}>
-                            <td className="py-2 px-3">
-                              <p className="font-semibold text-slate-900">{r.nama || '-'}</p>
-                              {r.nip && (
-                                <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
-                              )}
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
-                              {r.tanggal || '-'}
-                            </td>
-                            <td className="py-2 px-3 text-slate-600">{r.sourceCategory}</td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
-                              {r.inTime || '-'}
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
-                              {r.outTime || '-'}
-                            </td>
-                            <td className="py-2 px-3 text-slate-600">{r.statusText || '-'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                {syncResult.rows.length === 0 && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/50 px-3.5 py-2.5">
+                    <span className="text-xs font-semibold text-amber-900 mr-1">
+                      Tindakan Cepat:
+                    </span>
+                    <button
+                      type="button"
+                      disabled={syncLoading}
+                      onClick={() =>
+                        void handleFetchDailyPresence(syncMode, getPreviousWeekdayIso(syncDate))
+                      }
+                      className="h-7 px-2.5 rounded border border-amber-300 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      Coba Hari Kerja Sebelumnya ({getPreviousWeekdayIso(syncDate)})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncLoading}
+                      onClick={() => void handleFetchDailyPresence('HISTORY_CURRENT', syncDate)}
+                      className="h-7 px-2.5 rounded border border-amber-300 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      Coba Riwayat Bulan Ini
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncLoading}
+                      onClick={() => void handleFetchDailyPresence('REDUCE_PRESENCE', syncDate)}
+                      className="h-7 px-2.5 rounded border border-amber-300 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      Coba Rekap Potongan (Reduce)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncLoading}
+                      onClick={() => void handleFetchDailyPresence('AUTO', syncDate)}
+                      className="h-7 px-2.5 rounded border border-sky-300 bg-sky-50 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-60"
+                    >
+                      Coba Mode Otomatis
+                    </button>
                   </div>
+                )}
+
+                {syncResult.rows.length > 0 ? (
+                  <>
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                            <th className="py-2.5 px-3">Nama / NIP</th>
+                            <th className="py-2.5 px-3 font-mono">Tanggal</th>
+                            <th className="py-2.5 px-3">Kategori</th>
+                            <th className="py-2.5 px-3 font-mono">Datang</th>
+                            <th className="py-2.5 px-3 font-mono">Pulang</th>
+                            <th className="py-2.5 px-3">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {syncResult.rows.slice(0, 80).map((r, i) => (
+                            <tr key={`${r.nip}-${r.nama}-${r.tanggal}-${i}`}>
+                              <td className="py-2 px-3">
+                                <p className="font-semibold text-slate-900">{r.nama || '-'}</p>
+                                {r.nip && (
+                                  <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
+                                {r.tanggal || '-'}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600">{r.sourceCategory}</td>
+                              <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
+                                {r.inTime || '-'}
+                              </td>
+                              <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
+                                {r.outTime || '-'}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600">{r.statusText || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <details className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                      <summary className="cursor-pointer font-semibold text-slate-800">
+                        Rincian Pemeriksaan Endpoint SIHAWA ({syncResult.diagnostics.length} endpoint)
+                      </summary>
+                      <div className="mt-2.5 space-y-2">
+                        {syncResult.availablePaths.length > 0 && (
+                          <p className="text-slate-600">
+                            Menu tersedia untuk akun ini:{' '}
+                            <span className="font-mono text-slate-800">
+                              {syncResult.availablePaths.join(', ')}
+                            </span>
+                          </p>
+                        )}
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                              <tr className="border-b border-slate-200 text-slate-500">
+                                <th className="py-1.5 pr-3">Endpoint</th>
+                                <th className="py-1.5 pr-3">HTTP</th>
+                                <th className="py-1.5 pr-3">Baris</th>
+                                <th className="py-1.5 pr-3">Judul Halaman</th>
+                                <th className="py-1.5 pr-3">Tabel / Kolom / Form</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200/70">
+                              {syncResult.diagnostics.map((d, idx) => (
+                                <tr key={`${d.path}-${idx}`}>
+                                  <td className="py-1.5 pr-3 font-mono text-slate-800">
+                                    {d.path}
+                                    {d.finalPath !== d.path ? ` -> ${d.finalPath}` : ''}
+                                  </td>
+                                  <td className="py-1.5 pr-3 font-mono">{d.statusCode}</td>
+                                  <td className="py-1.5 pr-3 font-mono font-semibold text-slate-800">
+                                    {d.rowCount}
+                                  </td>
+                                  <td className="py-1.5 pr-3 text-slate-600">
+                                    {d.pageTitle || '-'}
+                                  </td>
+                                  <td className="py-1.5 pr-3 font-mono text-slate-600">
+                                    {d.tableCount} tabel
+                                    {d.headersSample.length > 0
+                                      ? ` (${d.headersSample.join(', ')})`
+                                      : ''}
+                                    {d.detectedAjaxUrls.length > 0
+                                      ? ` · AJAX: ${d.detectedAjaxUrls.join(', ')}`
+                                      : ''}
+                                    {d.formFields && d.formFields.length > 0
+                                      ? ` · Form: ${d.formFields.join(', ')}`
+                                      : ''}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </details>
+                  </>
                 ) : (
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-xs text-slate-700">
                     <p className="font-semibold text-slate-900">
@@ -1028,27 +1160,41 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                           <tr className="border-b border-slate-200 text-slate-500">
                             <th className="py-1.5 pr-3">Endpoint</th>
                             <th className="py-1.5 pr-3">HTTP</th>
+                            <th className="py-1.5 pr-3">Baris</th>
                             <th className="py-1.5 pr-3">Judul Halaman</th>
-                            <th className="py-1.5 pr-3">Tabel / Kolom</th>
+                            <th className="py-1.5 pr-3">Tabel / Kolom / Cuplikan Respons</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200/70">
-                          {syncResult.diagnostics.map((d) => (
-                            <tr key={d.path}>
-                              <td className="py-1.5 pr-3 font-mono text-slate-800">
+                          {syncResult.diagnostics.map((d, idx) => (
+                            <tr key={`${d.path}-${idx}`}>
+                              <td className="py-1.5 pr-3 font-mono text-slate-800 align-top">
                                 {d.path}
                                 {d.finalPath !== d.path ? ` -> ${d.finalPath}` : ''}
                               </td>
-                              <td className="py-1.5 pr-3 font-mono">{d.statusCode}</td>
-                              <td className="py-1.5 pr-3 text-slate-600">{d.pageTitle || '-'}</td>
-                              <td className="py-1.5 pr-3 font-mono text-slate-600">
-                                {d.tableCount} tabel
-                                {d.headersSample.length > 0
-                                  ? ` (${d.headersSample.join(', ')})`
-                                  : ''}
-                                {d.detectedAjaxUrls.length > 0
-                                  ? ` · AJAX: ${d.detectedAjaxUrls.join(', ')}`
-                                  : ''}
+                              <td className="py-1.5 pr-3 font-mono align-top">{d.statusCode}</td>
+                              <td className="py-1.5 pr-3 font-mono align-top">{d.rowCount}</td>
+                              <td className="py-1.5 pr-3 text-slate-600 align-top">
+                                {d.pageTitle || '-'}
+                              </td>
+                              <td className="py-1.5 pr-3 text-slate-600 align-top space-y-1">
+                                <div className="font-mono">
+                                  {d.tableCount} tabel
+                                  {d.headersSample.length > 0
+                                    ? ` (${d.headersSample.join(', ')})`
+                                    : ''}
+                                  {d.detectedAjaxUrls.length > 0
+                                    ? ` · AJAX: ${d.detectedAjaxUrls.join(', ')}`
+                                    : ''}
+                                  {d.formFields && d.formFields.length > 0
+                                    ? ` · Form: ${d.formFields.join(', ')}`
+                                    : ''}
+                                </div>
+                                {d.bodySnippet && (
+                                  <p className="text-[10px] text-slate-500 bg-white/80 border border-slate-200 rounded px-2 py-1 break-words">
+                                    {d.bodySnippet}
+                                  </p>
+                                )}
                               </td>
                             </tr>
                           ))}

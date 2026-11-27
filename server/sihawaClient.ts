@@ -653,19 +653,54 @@ export async function loginSihawaOperator(params: {
 }
 
 const MONTH_NAME_MAP: Record<string, number> = {
-  januari: 1, jan: 1,
-  februari: 2, feb: 2,
-  maret: 3, mar: 3,
+  januari: 1, january: 1, jan: 1,
+  februari: 2, february: 2, feb: 2,
+  maret: 3, march: 3, mar: 3,
   april: 4, apr: 4,
   mei: 5, may: 5,
-  juni: 6, jun: 6,
-  juli: 7, jul: 7,
-  agustus: 8, agu: 8, aug: 8,
-  september: 9, sep: 9,
-  oktober: 10, okt: 10, oct: 10,
-  november: 11, nov: 11,
-  desember: 12, des: 12, dec: 12,
+  juni: 6, june: 6, jun: 6,
+  juli: 7, july: 7, jul: 7,
+  agustus: 8, august: 8, agust: 8, agu: 8, agt: 8, aug: 8,
+  september: 9, sept: 9, sep: 9,
+  oktober: 10, october: 10, okt: 10, oct: 10,
+  november: 11, nopember: 11, nov: 11, nop: 11,
+  desember: 12, december: 12, des: 12, dec: 12,
 };
+
+function getWitaTodayIso(): string {
+  // WITA = UTC+8
+  const witaMs = Date.now() + 8 * 60 * 60 * 1000;
+  return new Date(witaMs).toISOString().slice(0, 10);
+}
+
+function getRecentWeekdaysIso(baseIso: string, count = 3): string[] {
+  const result: string[] = [];
+  const baseDate = new Date(`${baseIso}T12:00:00Z`);
+  if (Number.isNaN(baseDate.getTime())) return result;
+  for (let offset = 1; offset <= 7 && result.length < count; offset++) {
+    const d = new Date(baseDate.getTime() - offset * 86_400_000);
+    const day = d.getUTCDay();
+    if (day !== 0 && day !== 6) {
+      result.push(d.toISOString().slice(0, 10));
+    }
+  }
+  return result;
+}
+
+function normalizeTimeToken(raw: string): string {
+  const m = raw.match(/([01]?\d|2[0-3])[:.]([0-5]\d)/);
+  if (!m) return '';
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+function extractTimeTokens(text: string): string[] {
+  const colonMatches = text.match(/\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b/g) || [];
+  if (colonMatches.length > 0) {
+    return colonMatches.map(normalizeTimeToken).filter(Boolean);
+  }
+  const dotMatches = text.match(/\b([01]?\d|2[0-3])\.([0-5]\d)(?!\.\d)\b/g) || [];
+  return dotMatches.map(normalizeTimeToken).filter(Boolean);
+}
 
 function parseFlexibleDateCell(
   rawText: string,
@@ -674,12 +709,17 @@ function parseFlexibleDateCell(
   const txt = rawText.trim();
   if (!txt) return null;
 
-  const isoMatch = txt.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  const isoMatch = txt.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
   if (isoMatch) {
-    return {
-      isoDate: `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`,
-      day: Number(isoMatch[3]),
-    };
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (y >= 2000 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return {
+        isoDate: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        day: d,
+      };
+    }
   }
 
   const dmySlash = txt.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/);
@@ -710,14 +750,27 @@ function parseFlexibleDateCell(
   }
 
   const fallbackParts = fallbackIsoDate.split('-');
+  const fallbackYear = Number(fallbackParts[0]) || new Date().getFullYear();
+
+  const dMonthNoYear = txt.match(/\b(\d{1,2})\s+([A-Za-z]{3,12})\b/);
+  if (dMonthNoYear) {
+    const d = Number(dMonthNoYear[1]);
+    const m = MONTH_NAME_MAP[dMonthNoYear[2].toLowerCase()];
+    if (d >= 1 && d <= 31 && m) {
+      return {
+        isoDate: `${fallbackYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        day: d,
+      };
+    }
+  }
+
   const dmShort = txt.match(/\b(\d{1,2})\/(\d{1,2})\b/);
   if (dmShort) {
     const d = Number(dmShort[1]);
     const m = Number(dmShort[2]);
-    const y = Number(fallbackParts[0]) || new Date().getFullYear();
     if (d >= 1 && d <= 31 && m >= 1 && m <= 12) {
       return {
-        isoDate: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+        isoDate: `${fallbackYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
         day: d,
       };
     }
@@ -726,29 +779,130 @@ function parseFlexibleDateCell(
   return null;
 }
 
-function extractDetectedAjaxPaths(html: string): string[] {
-  const candidates = new Set<string>();
-  const patterns = [
-    /(?:ajax|url)\s*:\s*['"](\/[^'"]+)['"]/gi,
-    /hx-(?:get|post)\s*=\s*['"](\/[^'"]+)['"]/gi,
-    /fetch\(\s*['"](\/[^'"]*(?:presence|monitoring|history|daily|reduce|employee)[^'"]*)['"]/gi,
-    /\$\.(?:get|post|ajax)\(\s*['"](\/[^'"]*(?:presence|monitoring|history|daily|reduce|employee)[^'"]*)['"]/gi,
-  ];
-  for (const regex of patterns) {
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(html)) !== null) {
-      const p = m[1].trim();
-      if (
-        p.startsWith('/') &&
-        !p.startsWith('/static/') &&
-        !p.startsWith('/captcha/') &&
-        !p.includes('/login')
-      ) {
-        candidates.add(p);
-      }
+function resolveRelativePath(rawUrl: string, basePath: string): string | null {
+  const trimmed = decodeHtmlEntities(rawUrl.trim());
+  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('javascript:')) return null;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname !== SIHAWA_HOST) return null;
+      return `${parsed.pathname}${parsed.search}`;
+    } catch {
+      return null;
     }
   }
-  return Array.from(candidates);
+  try {
+    const base = new URL(basePath.startsWith('/') ? basePath : `/${basePath}`, SIHAWA_ORIGIN);
+    const resolved = new URL(trimmed, base);
+    if (resolved.hostname !== SIHAWA_HOST) return null;
+    return `${resolved.pathname}${resolved.search}`;
+  } catch {
+    return null;
+  }
+}
+
+interface DetectedAjaxCandidate {
+  path: string;
+  method: 'GET' | 'POST';
+  isHtmx: boolean;
+}
+
+function extractDetectedAjaxCandidates(html: string, basePath: string): DetectedAjaxCandidate[] {
+  const candidates = new Map<string, DetectedAjaxCandidate>();
+  const add = (rawUrl: string, method: 'GET' | 'POST', isHtmx: boolean) => {
+    const resolved = resolveRelativePath(rawUrl, basePath);
+    if (!resolved) return;
+    if (
+      resolved.startsWith('/static/') ||
+      resolved.startsWith('/captcha/') ||
+      resolved.startsWith('/login') ||
+      resolved.includes('/logout')
+    ) {
+      return;
+    }
+    const key = `${method}:${resolved}`;
+    if (!candidates.has(key)) {
+      candidates.set(key, { path: resolved, method, isHtmx });
+    }
+  };
+
+  let m: RegExpExecArray | null;
+  const hxGetRe = /hx-get\s*=\s*['"]([^'"]+)['"]/gi;
+  while ((m = hxGetRe.exec(html)) !== null) add(m[1], 'GET', true);
+
+  const hxPostRe = /hx-post\s*=\s*['"]([^'"]+)['"]/gi;
+  while ((m = hxPostRe.exec(html)) !== null) add(m[1], 'POST', true);
+
+  const ajaxUrlRe = /(?:ajax|url)\s*:\s*['"]([^'"]+)['"]/gi;
+  while ((m = ajaxUrlRe.exec(html)) !== null) {
+    const surrounding = html.slice(m.index, m.index + 240);
+    const isPost = /(?:type|method)\s*:\s*['"]post['"]/i.test(surrounding);
+    add(m[1], isPost ? 'POST' : 'GET', false);
+  }
+
+  const fetchRe = /fetch\(\s*['"]([^'"]+)['"]/gi;
+  while ((m = fetchRe.exec(html)) !== null) add(m[1], 'GET', false);
+
+  const jqGetRe = /\$\.get(?:JSON)?\(\s*['"]([^'"]+)['"]/gi;
+  while ((m = jqGetRe.exec(html)) !== null) add(m[1], 'GET', false);
+
+  const jqPostRe = /\$\.post\(\s*['"]([^'"]+)['"]/gi;
+  while ((m = jqPostRe.exec(html)) !== null) add(m[1], 'POST', false);
+
+  return Array.from(candidates.values());
+}
+
+interface ExtractedFormSpec {
+  actionPath: string;
+  method: 'GET' | 'POST';
+  csrfToken: string;
+  fields: Array<{ name: string; type: string; value: string }>;
+}
+
+function extractFilterForms(html: string, basePath: string): ExtractedFormSpec[] {
+  const forms: ExtractedFormSpec[] = [];
+  const formMatches = [...html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)];
+  for (const fm of formMatches) {
+    const attrs = fm[1] || '';
+    const inner = fm[2] || '';
+    const actionAttr = attrs.match(/action\s*=\s*['"]([^'"]*)['"]/i)?.[1] || basePath;
+    if (actionAttr.includes('/login') || actionAttr.includes('/logout')) continue;
+    const methodAttr = (attrs.match(/method\s*=\s*['"]([^'"]*)['"]/i)?.[1] || 'GET').toUpperCase();
+    const method: 'GET' | 'POST' = methodAttr === 'POST' ? 'POST' : 'GET';
+    const actionPath = resolveRelativePath(actionAttr, basePath) || basePath;
+
+    let csrfToken = '';
+    const fields: Array<{ name: string; type: string; value: string }> = [];
+
+    const inputs = [...inner.matchAll(/<input\b([^>]*)>/gi)];
+    for (const inp of inputs) {
+      const a = inp[1] || '';
+      const name = a.match(/name\s*=\s*['"]([^'"]+)['"]/i)?.[1] || '';
+      if (!name) continue;
+      const type = (a.match(/type\s*=\s*['"]([^'"]+)['"]/i)?.[1] || 'text').toLowerCase();
+      const val = a.match(/value\s*=\s*['"]([^'"]*)['"]/i)?.[1] || '';
+      if (name === 'csrfmiddlewaretoken' && val) {
+        csrfToken = val;
+      }
+      fields.push({ name, type, value: val });
+    }
+
+    const selects = [...inner.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi)];
+    for (const sel of selects) {
+      const a = sel[1] || '';
+      const name = a.match(/name\s*=\s*['"]([^'"]+)['"]/i)?.[1] || '';
+      if (!name) continue;
+      const selOpt = sel[2].match(/<option[^>]*selected[^>]*value\s*=\s*['"]([^'"]*)['"]/i)?.[1]
+        || sel[2].match(/<option[^>]*value\s*=\s*['"]([^'"]+)['"]/i)?.[1]
+        || '';
+      fields.push({ name, type: 'select', value: selOpt });
+    }
+
+    if (fields.length > 0) {
+      forms.push({ actionPath, method, csrfToken, fields });
+    }
+  }
+  return forms;
 }
 
 function extractAvailablePresenceLinks(html: string): string[] {
@@ -758,6 +912,20 @@ function extractAvailablePresenceLinks(html: string): string[] {
     if (m[1]) links.add(m[1]);
   }
   return Array.from(links);
+}
+
+function extractVisibleBodySnippet(html: string): string {
+  const withoutScripts = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<aside[\s\S]*?<\/aside>/gi, ' ');
+  const mainMatch =
+    withoutScripts.match(/<main[\s\S]*?<\/main>/i) ||
+    withoutScripts.match(/id="main-content"[\s\S]*?<\/div>\s*<\/div>/i) ||
+    withoutScripts.match(/<div[^>]*class="[^"]*page-content[^"]*"[\s\S]*/i);
+  const text = stripTags(mainMatch ? mainMatch[0] : withoutScripts);
+  return text.slice(0, 320);
 }
 
 function parseTableRowsGeneric(
@@ -787,27 +955,30 @@ function parseTableRowsGeneric(
 
   for (const tbl of tables) {
     // Skip known dashboard summary tables that are not employee/personal presence logs
-    if (tbl.includes('id="table-division-presence"') || (tbl.includes('Peran') && tbl.includes('User aktif'))) {
+    if (
+      tbl.includes('id="table-division-presence"') ||
+      (tbl.includes('Peran') && tbl.includes('User aktif'))
+    ) {
       continue;
     }
 
     const theadMatch = tbl.match(/<thead[^>]*>([\s\S]*?)<\/thead>/i);
     let headers: string[] = [];
     if (theadMatch) {
-      headers = [...theadMatch[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/gi)].map((h) =>
+      headers = [...theadMatch[1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map((h) =>
         stripTags(h[1]).toLowerCase()
       );
     } else {
       const firstTr = tbl.match(/<tr[^>]*>([\s\S]*?)<\/tr>/i);
       if (firstTr && /<th/i.test(firstTr[1])) {
-        headers = [...firstTr[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/gi)].map((h) =>
+        headers = [...firstTr[1].matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map((h) =>
           stripTags(h[1]).toLowerCase()
         );
       }
     }
 
     if (headers.length > 0 && headersSample.length === 0) {
-      headersSample.push(...headers.slice(0, 8));
+      headersSample.push(...headers.slice(0, 10));
     }
 
     const tbodyMatch = tbl.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/i);
@@ -816,7 +987,12 @@ function parseTableRowsGeneric(
     if (trs.length === 0) continue;
 
     const hasNameOrNipHeader = headers.some(
-      (h) => h.includes('nama') || h.includes('pegawai') || h.includes('nip')
+      (h) =>
+        h.includes('nama') ||
+        h.includes('pegawai') ||
+        h.includes('nip') ||
+        h.includes('asn') ||
+        h.includes('karyawan')
     );
     const hasPersonalPresenceHeader = headers.some(
       (h) =>
@@ -826,71 +1002,100 @@ function parseTableRowsGeneric(
         h.includes('datang') ||
         h.includes('masuk') ||
         h.includes('pulang') ||
+        h.includes('keluar') ||
         h.includes('presensi') ||
-        h.includes('check')
+        h.includes('absen') ||
+        h.includes('check') ||
+        h.includes('clock') ||
+        h.includes('jam') ||
+        h.includes('waktu')
     );
 
-    const idxNip = headers.findIndex((h) => h.includes('nip'));
-    const idxNama = headers.findIndex((h) => h.includes('nama') || h.includes('pegawai'));
+    const idxNip = headers.findIndex((h) => h.includes('nip') || h.includes('nik'));
+    const idxNama = headers.findIndex(
+      (h) => h.includes('nama') || h.includes('pegawai') || h.includes('asn') || h.includes('karyawan')
+    );
     const idxUnit = headers.findIndex(
       (h) => h.includes('unit') || h.includes('bagian') || h.includes('divisi') || h.includes('opd')
     );
     const idxTanggal = headers.findIndex(
-      (h) => h.includes('tanggal') || h.includes('tgl') || h === 'date'
+      (h) => h.includes('tanggal') || h.includes('tgl') || h === 'date' || h === 'hari/tanggal'
     );
     const idxIn = headers.findIndex(
       (h) =>
         h.includes('datang') ||
         h.includes('masuk') ||
         h.includes('check in') ||
+        h.includes('checkin') ||
+        h.includes('clock in') ||
         h === 'in' ||
-        h.includes('jam in')
+        h.includes('jam in') ||
+        h.includes('mulai')
     );
     const idxOut = headers.findIndex(
       (h) =>
         h.includes('pulang') ||
         h.includes('keluar') ||
         h.includes('check out') ||
+        h.includes('checkout') ||
+        h.includes('clock out') ||
         h === 'out' ||
-        h.includes('jam out')
+        h.includes('jam out') ||
+        h.includes('selesai')
     );
     const idxStatus = headers.findIndex(
-      (h) => h.includes('status') || h.includes('ket') || h.includes('catatan')
+      (h) =>
+        h.includes('status') ||
+        h.includes('ket') ||
+        h.includes('catatan') ||
+        h.includes('alasan') ||
+        h.includes('jenis')
     );
 
-    for (const tr of trs) {
-      const tds = [...tr[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((td) =>
-        stripTags(td[1])
+    for (let trIdx = 0; trIdx < trs.length; trIdx++) {
+      const trHtml = trs[trIdx][1];
+      // If there's no <tbody> and first row was the header row with <th>, skip it
+      if (!tbodyMatch && trIdx === 0 && /<th/i.test(trHtml) && !/<td/i.test(trHtml)) {
+        continue;
+      }
+
+      const cells = [...trHtml.matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)].map((cell) =>
+        stripTags(cell[1])
       );
-      if (tds.length < 2) continue;
-      const joined = tds.join(' ');
-      if (/tidak ada data|no matching records|data kosong|empty/i.test(joined)) continue;
+      if (cells.length < 2) continue;
+      const joined = cells.join(' ');
+      if (/tidak ada data|no matching records|data kosong|empty|belum ada data/i.test(joined)) {
+        continue;
+      }
 
       const nipMatch = joined.match(/\b(\d{18})\b/);
       const nipFromCell =
-        idxNip >= 0 && tds[idxNip] ? tds[idxNip].replace(/\D/g, '') : '';
+        idxNip >= 0 && cells[idxNip] ? cells[idxNip].replace(/\D/g, '') : '';
       const rowNip = nipFromCell.length >= 8 ? nipFromCell : nipMatch ? nipMatch[1] : '';
       const rowNama =
-        idxNama >= 0 && tds[idxNama]
-          ? tds[idxNama].replace(/\d{18}/g, '').replace(/NIP\s*:?\s*/gi, '').trim()
+        idxNama >= 0 && cells[idxNama]
+          ? cells[idxNama].replace(/\d{18}/g, '').replace(/NIP\s*:?\s*/gi, '').trim()
           : '';
 
-      const timeTokens = joined.match(/\b([01]\d|2[0-3]):[0-5]\d\b/g) || [];
-      const inTime =
-        idxIn >= 0 && tds[idxIn]
-          ? (tds[idxIn].match(/\b([01]\d|2[0-3]):[0-5]\d\b/) || [''])[0]
-          : timeTokens[0] || '';
+      const timeTokens = extractTimeTokens(joined);
+      const inFromCol = idxIn >= 0 && cells[idxIn] ? extractTimeTokens(cells[idxIn])[0] || '' : '';
+      const outFromCol =
+        idxOut >= 0 && cells[idxOut]
+          ? extractTimeTokens(cells[idxOut])[0] || ''
+          : idxIn >= 0 && cells[idxIn]
+            ? extractTimeTokens(cells[idxIn])[1] || ''
+            : '';
+
+      const inTime = idxIn >= 0 ? inFromCol || timeTokens[0] || '' : timeTokens[0] || '';
       const outTime =
-        idxOut >= 0 && tds[idxOut]
-          ? (tds[idxOut].match(/\b([01]\d|2[0-3]):[0-5]\d\b/) || [''])[0]
-          : timeTokens[1] || '';
+        idxOut >= 0 ? outFromCol : timeTokens.length >= 2 ? timeTokens[1] : '';
 
       let dateParsed: { isoDate: string; day: number } | null = null;
-      if (idxTanggal >= 0 && tds[idxTanggal]) {
-        dateParsed = parseFlexibleDateCell(tds[idxTanggal], detectedDateLabel);
+      if (idxTanggal >= 0 && cells[idxTanggal]) {
+        dateParsed = parseFlexibleDateCell(cells[idxTanggal], detectedDateLabel);
       }
       if (!dateParsed) {
-        for (const cell of tds) {
+        for (const cell of cells) {
           const cand = parseFlexibleDateCell(cell, detectedDateLabel);
           if (cand) {
             dateParsed = cand;
@@ -901,17 +1106,27 @@ function parseTableRowsGeneric(
 
       // Case 1: Multi-employee row (has NIP or employee name)
       if (hasNameOrNipHeader || rowNip.length === 18 || rowNama.length >= 3) {
-        if (!rowNama && !rowNip) continue;
+        const candidateName =
+          rowNama ||
+          cells.find(
+            (c) =>
+              c.length >= 4 &&
+              !/^\d+$/.test(c) &&
+              !extractTimeTokens(c).length &&
+              !parseFlexibleDateCell(c, detectedDateLabel)
+          ) ||
+          '';
+        if (!candidateName && !rowNip) continue;
         matchedScope = matchedScope || 'DAILY_ALL_UNIT';
         rows.push({
           nip: rowNip,
-          nama: rowNama || options.sessionDisplayName,
-          unit: idxUnit >= 0 ? tds[idxUnit] || '' : '',
+          nama: candidateName || options.sessionDisplayName,
+          unit: idxUnit >= 0 ? cells[idxUnit] || '' : '',
           tanggal: dateParsed?.isoDate || detectedDateLabel,
           day: dateParsed?.day || fallbackDay,
           inTime,
           outTime,
-          statusText: idxStatus >= 0 ? tds[idxStatus] || '' : '',
+          statusText: idxStatus >= 0 ? cells[idxStatus] || '' : '',
           sourceCategory: options.sourceCategory,
         });
         continue;
@@ -920,11 +1135,12 @@ function parseTableRowsGeneric(
       // Case 2: Personal history table row (no Nama/NIP column, has date + time/status)
       if (
         options.allowPersonalHistoryTable &&
-        (hasPersonalPresenceHeader || (dateParsed !== null && (timeTokens.length > 0 || tds.length >= 3)))
+        (hasPersonalPresenceHeader ||
+          (dateParsed !== null && (timeTokens.length > 0 || cells.length >= 3)))
       ) {
         if (!dateParsed) continue;
         // Skip summary 7-day table on dashboard ("Saturday | 21/11 | 96 | 74,4%")
-        if (headers.includes('%') || headers.includes('hadir') && headers.length === 4) {
+        if (headers.includes('%') || (headers.includes('hadir') && headers.length === 4)) {
           continue;
         }
         matchedScope = 'PERSONAL_HISTORY';
@@ -936,9 +1152,29 @@ function parseTableRowsGeneric(
           day: dateParsed.day,
           inTime,
           outTime,
-          statusText: idxStatus >= 0 ? tds[idxStatus] || '' : tds[tds.length - 1] || '',
+          statusText: idxStatus >= 0 ? cells[idxStatus] || '' : cells[cells.length - 1] || '',
           sourceCategory: options.sourceCategory,
         });
+      }
+    }
+  }
+
+  // Fallback Case 3: Scan inline <script type="application/json"> or JSON arrays if tables had 0 rows
+  if (rows.length === 0) {
+    const jsonScripts = [
+      ...html.matchAll(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi),
+    ];
+    for (const jsMatch of jsonScripts) {
+      const jsonRows = parseJsonPresencePayload(jsMatch[1].trim(), {
+        sourceCategory: options.sourceCategory,
+        fallbackIsoDate: detectedDateLabel,
+        sessionUsername: options.sessionUsername,
+        sessionDisplayName: options.sessionDisplayName,
+      });
+      if (jsonRows.length > 0) {
+        rows.push(...jsonRows);
+        matchedScope = jsonRows.length > 1 ? 'DAILY_ALL_UNIT' : 'PERSONAL_HISTORY';
+        break;
       }
     }
   }
@@ -975,7 +1211,9 @@ function parseJsonPresencePayload(
       ? (parsed as { data: unknown[] }).data
       : Array.isArray((parsed as { results?: unknown[] })?.results)
         ? (parsed as { results: unknown[] }).results
-        : [];
+        : Array.isArray((parsed as { rows?: unknown[] })?.rows)
+          ? (parsed as { rows: unknown[] }).rows
+          : [];
 
   const fallbackDay = Number(options.fallbackIsoDate.split('-')[2]) || new Date().getDate();
 
@@ -984,7 +1222,7 @@ function parseJsonPresencePayload(
       const cells = item.map((c) => stripTags(String(c ?? '')));
       const joined = cells.join(' ');
       const nipMatch = joined.match(/\b(\d{18})\b/);
-      const timeTokens = joined.match(/\b([01]\d|2[0-3]):[0-5]\d\b/g) || [];
+      const timeTokens = extractTimeTokens(joined);
       let dateParsed: { isoDate: string; day: number } | null = null;
       for (const c of cells) {
         dateParsed = parseFlexibleDateCell(c, options.fallbackIsoDate);
@@ -994,12 +1232,16 @@ function parseJsonPresencePayload(
         (c) =>
           c.length >= 4 &&
           !/^\d+$/.test(c) &&
-          !/^\d{2}:\d{2}/.test(c) &&
-          !/^\d{2}[/-]\d{2}/.test(c)
+          extractTimeTokens(c).length === 0 &&
+          !parseFlexibleDateCell(c, options.fallbackIsoDate)
       );
       if (nipMatch || textName || dateParsed) {
         rows.push({
-          nip: nipMatch ? nipMatch[1] : /^\d{8,18}$/.test(options.sessionUsername) ? options.sessionUsername : '',
+          nip: nipMatch
+            ? nipMatch[1]
+            : /^\d{8,18}$/.test(options.sessionUsername)
+              ? options.sessionUsername
+              : '',
           nama: (textName || options.sessionDisplayName).replace(/\d{18}/g, '').trim(),
           unit: '',
           tanggal: dateParsed?.isoDate || options.fallbackIsoDate,
@@ -1012,28 +1254,68 @@ function parseJsonPresencePayload(
       }
     } else if (item && typeof item === 'object') {
       const obj = item as Record<string, unknown>;
+      const nestedEmployee =
+        obj.employee && typeof obj.employee === 'object'
+          ? (obj.employee as Record<string, unknown>)
+          : obj.pegawai && typeof obj.pegawai === 'object'
+            ? (obj.pegawai as Record<string, unknown>)
+            : null;
       const strVal = (keys: string[]) => {
         for (const k of keys) {
           if (obj[k] !== undefined && obj[k] !== null) {
             return stripTags(String(obj[k]));
           }
+          if (nestedEmployee && nestedEmployee[k] !== undefined && nestedEmployee[k] !== null) {
+            return stripTags(String(nestedEmployee[k]));
+          }
         }
         return '';
       };
       const nip = strVal(['nip', 'employee_nip', 'nik', 'username']).replace(/\D/g, '');
-      const nama = strVal(['nama', 'name', 'employee_name', 'full_name', 'pegawai']);
-      const unit = strVal(['unit', 'division', 'bagian', 'division_name']);
-      const rawDate = strVal(['tanggal', 'date', 'presence_date', 'created_at']);
+      const nama = strVal([
+        'nama',
+        'name',
+        'employee_name',
+        'nama_pegawai',
+        'full_name',
+        'pegawai',
+      ]);
+      const unit = strVal(['unit', 'division', 'bagian', 'division_name', 'opd']);
+      const rawDate = strVal(['tanggal', 'tgl', 'date', 'presence_date', 'created_at']);
       const dateParsed = parseFlexibleDateCell(rawDate, options.fallbackIsoDate);
-      const inTimeRaw = strVal(['jam_datang', 'in_time', 'check_in', 'time_in', 'datang', 'masuk']);
-      const outTimeRaw = strVal(['jam_pulang', 'out_time', 'check_out', 'time_out', 'pulang', 'keluar']);
-      const inTime = (inTimeRaw.match(/\b([01]\d|2[0-3]):[0-5]\d\b/) || [''])[0];
-      const outTime = (outTimeRaw.match(/\b([01]\d|2[0-3]):[0-5]\d\b/) || [''])[0];
-      const statusText = strVal(['status', 'keterangan', 'state', 'status_text']);
+      const inTimeRaw = strVal([
+        'jam_datang',
+        'jam_masuk',
+        'waktu_datang',
+        'waktu_masuk',
+        'in_time',
+        'check_in',
+        'clock_in',
+        'time_in',
+        'datang',
+        'masuk',
+      ]);
+      const outTimeRaw = strVal([
+        'jam_pulang',
+        'jam_keluar',
+        'waktu_pulang',
+        'waktu_keluar',
+        'out_time',
+        'check_out',
+        'clock_out',
+        'time_out',
+        'pulang',
+        'keluar',
+      ]);
+      const inTime = extractTimeTokens(inTimeRaw)[0] || '';
+      const outTime = extractTimeTokens(outTimeRaw)[0] || '';
+      const statusText = strVal(['status', 'keterangan', 'state', 'status_text', 'ket']);
 
       if (nip || nama || dateParsed) {
         rows.push({
-          nip: nip || (/^\d{8,18}$/.test(options.sessionUsername) ? options.sessionUsername : ''),
+          nip:
+            nip ||
+            (/^\d{8,18}$/.test(options.sessionUsername) ? options.sessionUsername : ''),
           nama: nama || options.sessionDisplayName,
           unit,
           tanggal: dateParsed?.isoDate || options.fallbackIsoDate,
@@ -1062,9 +1344,12 @@ export async function fetchSihawaOperatorDailyPresence(
     throw new Error('Sesi Operator SIHAWA telah berakhir. Silakan masuk ulang.');
   }
 
-  const today = new Date();
   const effectiveDate =
-    dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso) ? dateIso : today.toISOString().slice(0, 10);
+    dateIso && /^\d{4}-\d{2}-\d{2}$/.test(dateIso) ? dateIso : getWitaTodayIso();
+  const [effYearStr, effMonthStr] = effectiveDate.split('-');
+  const effYear = Number(effYearStr) || new Date().getFullYear();
+  const effMonth = Number(effMonthStr) || new Date().getMonth() + 1;
+
   const categoriesToFetch: Array<'PNS' | 'PPPK'> =
     category === 'ALL' ? ['PNS', 'PPPK'] : [category];
 
@@ -1076,7 +1361,10 @@ export async function fetchSihawaOperatorDailyPresence(
       maxRedirects: 2,
     });
     const dashHtml = dashRes.body.toString('utf8');
-    if (dashHtml.includes('action="/login/"') && dashHtml.includes('name="captcha_0"')) {
+    if (
+      dashRes.finalPath.startsWith('/login') ||
+      (dashHtml.includes('name="captcha_0"') && dashHtml.includes('name="password"'))
+    ) {
       operatorSessions.delete(sessionId);
       throw new Error('Sesi SIHAWA kedaluwarsa di server SIHAWA. Silakan login ulang.');
     }
@@ -1096,41 +1384,80 @@ export async function fetchSihawaOperatorDailyPresence(
     path: string;
     sourceCategory: 'PNS' | 'PPPK';
     allowPersonalHistoryTable: boolean;
+    dateContext: string;
   }
 
   const targets: ProbeTarget[] = [];
-  const addDailyTargets = () => {
+  const addDailyTargetsForDate = (targetDate: string, includeBare = true) => {
     for (const cat of categoriesToFetch) {
-      const qs = new URLSearchParams({ division: '1', date: effectiveDate });
+      const qsDiv = new URLSearchParams({ division: '1', date: targetDate });
       targets.push({
-        path: `/presence/daily-presence/${cat}/?${qs.toString()}`,
+        path: `/presence/daily-presence/${cat}/?${qsDiv.toString()}`,
         sourceCategory: cat,
         allowPersonalHistoryTable: false,
+        dateContext: targetDate,
       });
       targets.push({
-        path: `/presence/daily-presence/${cat}/`,
+        path: `/presence/daily-presence/${cat}/?date=${targetDate}`,
         sourceCategory: cat,
         allowPersonalHistoryTable: false,
+        dateContext: targetDate,
       });
+      if (includeBare) {
+        targets.push({
+          path: `/presence/daily-presence/${cat}/`,
+          sourceCategory: cat,
+          allowPersonalHistoryTable: false,
+          dateContext: targetDate,
+        });
+      }
     }
     targets.push({
-      path: `/presence/monitoring-daily-presence/?division=1&date=${effectiveDate}`,
+      path: `/presence/monitoring-daily-presence/?division=1&date=${targetDate}`,
       sourceCategory: categoriesToFetch[0],
       allowPersonalHistoryTable: true,
+      dateContext: targetDate,
     });
-    targets.push({
-      path: '/presence/monitoring-daily-presence/',
-      sourceCategory: categoriesToFetch[0],
-      allowPersonalHistoryTable: true,
-    });
+    if (includeBare) {
+      targets.push({
+        path: '/presence/monitoring-daily-presence/',
+        sourceCategory: categoriesToFetch[0],
+        allowPersonalHistoryTable: true,
+        dateContext: targetDate,
+      });
+    }
+  };
+
+  const addReduceTargets = () => {
+    for (const cat of categoriesToFetch) {
+      targets.push({
+        path: `/presence/reduce-presence/${cat}/?month=${effMonth}&year=${effYear}`,
+        sourceCategory: cat,
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      });
+      targets.push({
+        path: `/presence/reduce-presence/${cat}/`,
+        sourceCategory: cat,
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      });
+    }
   };
 
   const addHistoryTargets = (which: 'CURRENT' | 'PREVIOUS' | 'BOTH') => {
     if (which === 'CURRENT' || which === 'BOTH') {
       targets.push({
+        path: `/presence/history-presence/?month=${effMonth}&year=${effYear}`,
+        sourceCategory: categoriesToFetch[0],
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      });
+      targets.push({
         path: '/presence/history-presence/',
         sourceCategory: categoriesToFetch[0],
         allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
       });
     }
     if (which === 'PREVIOUS' || which === 'BOTH') {
@@ -1138,19 +1465,26 @@ export async function fetchSihawaOperatorDailyPresence(
         path: '/presence/history-evidence-presence/',
         sourceCategory: categoriesToFetch[0],
         allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
       });
     }
   };
 
   if (syncMode === 'DAILY_UNIT') {
-    addDailyTargets();
+    addDailyTargetsForDate(effectiveDate, true);
+  } else if (syncMode === 'REDUCE_PRESENCE') {
+    addReduceTargets();
   } else if (syncMode === 'HISTORY_CURRENT') {
     addHistoryTargets('CURRENT');
   } else if (syncMode === 'HISTORY_PREVIOUS') {
     addHistoryTargets('PREVIOUS');
   } else {
-    // AUTO: try daily unit endpoints first; if empty, also probe monitoring + personal monthly history
-    addDailyTargets();
+    // AUTO: try effectiveDate daily targets first, then reduce-presence, recent weekdays, and personal history
+    addDailyTargetsForDate(effectiveDate, true);
+    addReduceTargets();
+    for (const wd of getRecentWeekdaysIso(effectiveDate, 2)) {
+      addDailyTargetsForDate(wd, false);
+    }
     addHistoryTargets('BOTH');
   }
 
@@ -1165,8 +1499,12 @@ export async function fetchSihawaOperatorDailyPresence(
     if (visitedPaths.has(target.path)) continue;
     visitedPaths.add(target.path);
 
-    // If AUTO already retrieved bulk daily rows, don't mix personal history rows on top
-    if (syncMode === 'AUTO' && finalScope === 'DAILY_ALL_UNIT' && target.path.includes('history-')) {
+    // If AUTO already retrieved bulk daily rows for the requested date, skip fallback weekday/history probes
+    if (
+      syncMode === 'AUTO' &&
+      finalScope === 'DAILY_ALL_UNIT' &&
+      (target.path.includes('history-') || target.dateContext !== effectiveDate)
+    ) {
       continue;
     }
 
@@ -1177,9 +1515,22 @@ export async function fetchSihawaOperatorDailyPresence(
     });
 
     const html = res.body.toString('utf8');
-    if (html.includes('action="/login/"') && html.includes('name="captcha_0"')) {
-      operatorSessions.delete(sessionId);
-      throw new Error('Sesi SIHAWA kedaluwarsa di server SIHAWA. Silakan login ulang.');
+    const redirectedToLogin =
+      res.finalPath.startsWith('/login') ||
+      (html.includes('name="captcha_0"') && html.includes('name="password"'));
+
+    if (redirectedToLogin) {
+      diagnostics.push({
+        path: target.path,
+        finalPath: res.finalPath,
+        statusCode: res.statusCode,
+        pageTitle: 'Dialihkan ke Login / Akses Terbatas',
+        tableCount: 0,
+        rowCount: 0,
+        headersSample: [],
+        detectedAjaxUrls: [],
+      });
+      continue;
     }
 
     for (const p of extractAvailablePresenceLinks(html)) {
@@ -1188,39 +1539,153 @@ export async function fetchSihawaOperatorDailyPresence(
 
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const pageTitle = titleMatch ? stripTags(titleMatch[1]) : '';
-    const detectedAjaxUrls = extractDetectedAjaxPaths(html);
+    const ajaxCandidates = extractDetectedAjaxCandidates(html, res.finalPath);
+    const detectedAjaxUrls = ajaxCandidates.map((c) => `${c.method} ${c.path}`);
+    const forms = extractFilterForms(html, res.finalPath);
+    const formFields = Array.from(
+      new Set(
+        forms.flatMap((f) =>
+          f.fields.filter((fld) => fld.name !== 'csrfmiddlewaretoken').map((fld) => fld.name)
+        )
+      )
+    );
 
     let parsed = parseTableRowsGeneric(html, {
       sourceCategory: target.sourceCategory,
-      fallbackIsoDate: effectiveDate,
+      fallbackIsoDate: target.dateContext,
       sessionUsername: session.username,
       sessionDisplayName: session.displayName,
       allowPersonalHistoryTable: target.allowPersonalHistoryTable,
     });
 
-    // If the page uses DataTables AJAX or HTMX and static HTML yielded 0 rows, fetch the AJAX endpoints
-    if (parsed.rows.length === 0 && detectedAjaxUrls.length > 0) {
-      for (const ajaxUrl of detectedAjaxUrls.slice(0, 3)) {
-        const sep = ajaxUrl.includes('?') ? '&' : '?';
-        const candidateAjaxPaths = [
-          ajaxUrl,
-          `${ajaxUrl}${sep}draw=1&start=0&length=500&division=1&date=${effectiveDate}`,
+    // 2a. If initial HTML has 0 rows and page contains filter forms, auto-submit with matching date/month/division
+    if (parsed.rows.length === 0 && forms.length > 0) {
+      for (const form of forms.slice(0, 2)) {
+        const params = new URLSearchParams();
+        let hasDateOrMonthField = false;
+        for (const fld of form.fields) {
+          const lname = fld.name.toLowerCase();
+          if (lname === 'csrfmiddlewaretoken') {
+            params.set(fld.name, fld.value);
+          } else if (lname === 'date' || lname === 'tanggal' || lname === 'tgl' || lname === 'start_date' || lname === 'end_date') {
+            params.set(fld.name, target.dateContext);
+            hasDateOrMonthField = true;
+          } else if (lname === 'month' || lname === 'bulan') {
+            params.set(fld.name, String(effMonth));
+            hasDateOrMonthField = true;
+          } else if (lname === 'year' || lname === 'tahun') {
+            params.set(fld.name, String(effYear));
+            hasDateOrMonthField = true;
+          } else if (lname === 'division') {
+            params.set(fld.name, fld.value || '1');
+          } else if (fld.value) {
+            params.set(fld.name, fld.value);
+          }
+        }
+        if (!hasDateOrMonthField) continue;
+
+        try {
+          const formRes =
+            form.method === 'POST'
+              ? await requestSihawaPath(form.actionPath, {
+                  method: 'POST',
+                  cookies: session.cookies,
+                  body: params.toString(),
+                  headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    Referer: `${SIHAWA_ORIGIN}${res.finalPath}`,
+                    Origin: SIHAWA_ORIGIN,
+                    ...(form.csrfToken ? { 'X-CSRFToken': form.csrfToken } : {}),
+                  },
+                  maxRedirects: 2,
+                })
+              : await requestSihawaPath(
+                  `${form.actionPath.split('?')[0]}?${params.toString()}`,
+                  {
+                    cookies: session.cookies,
+                    maxRedirects: 2,
+                  }
+                );
+
+          const formHtml = formRes.body.toString('utf8');
+          const formParsed = parseTableRowsGeneric(formHtml, {
+            sourceCategory: target.sourceCategory,
+            fallbackIsoDate: target.dateContext,
+            sessionUsername: session.username,
+            sessionDisplayName: session.displayName,
+            allowPersonalHistoryTable: target.allowPersonalHistoryTable,
+          });
+          if (formParsed.rows.length > 0) {
+            parsed = formParsed;
+            break;
+          }
+        } catch {
+          // ignore and try next form / ajax
+        }
+      }
+    }
+
+    // 2b. If still 0 rows and page uses DataTables AJAX or HTMX, probe detected endpoints (GET & POST)
+    if (parsed.rows.length === 0 && ajaxCandidates.length > 0) {
+      const pageCsrf =
+        forms.find((f) => f.csrfToken)?.csrfToken || session.cookies.get('csrftoken') || '';
+
+      for (const candidate of ajaxCandidates.slice(0, 4)) {
+        const sep = candidate.path.includes('?') ? '&' : '?';
+        const attemptPaths = [
+          candidate.path,
+          `${candidate.path}${sep}draw=1&start=0&length=500&division=1&date=${target.dateContext}&month=${effMonth}&year=${effYear}`,
         ];
-        for (const aPath of candidateAjaxPaths) {
+
+        for (const aPath of attemptPaths) {
           try {
-            const ajaxRes = await requestSihawaPath(aPath, {
-              cookies: session.cookies,
-              headers: {
-                'X-Requested-With': 'XMLHttpRequest',
-                Accept: 'application/json, text/html, */*',
-              },
-              maxRedirects: 1,
-            });
+            const headers: Record<string, string> = {
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: `${SIHAWA_ORIGIN}${res.finalPath}`,
+              Accept: 'application/json, text/html, */*',
+            };
+            if (candidate.isHtmx) {
+              headers['HX-Request'] = 'true';
+            }
+            if (pageCsrf) {
+              headers['X-CSRFToken'] = pageCsrf;
+            }
+
+            let ajaxRes: HttpRawResponse;
+            if (candidate.method === 'POST') {
+              const postBody = new URLSearchParams({
+                ...(pageCsrf ? { csrfmiddlewaretoken: pageCsrf } : {}),
+                draw: '1',
+                start: '0',
+                length: '500',
+                division: '1',
+                date: target.dateContext,
+                month: String(effMonth),
+                year: String(effYear),
+              }).toString();
+              headers['Content-Type'] = 'application/x-www-form-urlencoded';
+              headers.Origin = SIHAWA_ORIGIN;
+              ajaxRes = await requestSihawaPath(candidate.path, {
+                method: 'POST',
+                cookies: session.cookies,
+                body: postBody,
+                headers,
+                maxRedirects: 1,
+              });
+            } else {
+              ajaxRes = await requestSihawaPath(aPath, {
+                method: 'GET',
+                cookies: session.cookies,
+                headers,
+                maxRedirects: 1,
+              });
+            }
+
             const ajaxBody = ajaxRes.body.toString('utf8').trim();
             if (ajaxBody.startsWith('{') || ajaxBody.startsWith('[')) {
               const jsonRows = parseJsonPresencePayload(ajaxBody, {
                 sourceCategory: target.sourceCategory,
-                fallbackIsoDate: effectiveDate,
+                fallbackIsoDate: target.dateContext,
                 sessionUsername: session.username,
                 sessionDisplayName: session.displayName,
               });
@@ -1239,7 +1704,7 @@ export async function fetchSihawaOperatorDailyPresence(
                 : `<table><tbody>${ajaxBody}</tbody></table>`;
               const fragParsed = parseTableRowsGeneric(fragHtml, {
                 sourceCategory: target.sourceCategory,
-                fallbackIsoDate: effectiveDate,
+                fallbackIsoDate: target.dateContext,
                 sessionUsername: session.username,
                 sessionDisplayName: session.displayName,
                 allowPersonalHistoryTable: target.allowPersonalHistoryTable,
@@ -1266,6 +1731,8 @@ export async function fetchSihawaOperatorDailyPresence(
       rowCount: parsed.rows.length,
       headersSample: parsed.headersSample,
       detectedAjaxUrls,
+      formFields: formFields.length > 0 ? formFields : undefined,
+      bodySnippet: parsed.rows.length === 0 ? extractVisibleBodySnippet(html) : undefined,
     });
 
     if (parsed.rows.length > 0) {
@@ -1279,7 +1746,7 @@ export async function fetchSihawaOperatorDailyPresence(
       }
       allRows.push(...parsed.rows);
 
-      // If we already got data for single category or history, avoid duplicating identical history table
+      // If we got personal history rows, avoid duplicating identical history table
       if (finalScope === 'PERSONAL_HISTORY' && syncMode !== 'HISTORY_PREVIOUS') {
         break;
       }
@@ -1307,12 +1774,12 @@ export async function fetchSihawaOperatorDailyPresence(
         'Akun SIHAWA yang terhubung berstatus pegawai standar (bukan Operator OPD). Tidak ditemukan baris tabel presensi pada menu Riwayat Bulan Ini / Bulan Lalu untuk periode tersebut, atau hari yang dipilih merupakan hari libur.';
     } else {
       notice =
-        'Belum ada baris presensi yang terbaca pada tanggal/filter tersebut di SIHAWA. Periksa panel rincian respons di bawah atau coba ganti ke mode Riwayat Bulan Ini / tanggal hari kerja.';
+        'Belum ada baris presensi yang terbaca pada tanggal/filter tersebut di SIHAWA. Periksa rincian respons di bawah atau coba gunakan tombol cepat Riwayat Bulan Ini / Hari Kerja Sebelumnya / Rekap Potongan.';
     }
   } else if (finalScope === 'PERSONAL_HISTORY') {
     notice = `Berhasil menarik ${deduped.length} catatan riwayat presensi pribadi milik ${session.displayName} dari SIHAWA.`;
   } else {
-    notice = `Berhasil menarik ${deduped.length} baris presensi harian unit dari SIHAWA.`;
+    notice = `Berhasil menarik ${deduped.length} baris presensi dari SIHAWA (tanggal acuan ${detectedDateLabel}).`;
   }
 
   return {
