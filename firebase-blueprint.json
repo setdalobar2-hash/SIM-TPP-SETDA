@@ -1,0 +1,492 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII public profile for an authenticated SIP-TPP Setda operator",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["OPERATOR", "ADMIN BAGIAN UMUM"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record containing user email address",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted administrator membership marker",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "PaguSetting": {
+      "title": "PaguSetting",
+      "description": "DPA monthly and yearly TPP budget ceiling configuration",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthlyPagu": {
+          "type": "number"
+        },
+        "yearlyPagu": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "monthlyPagu", "yearlyPagu", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "DeadlineSetting": {
+      "title": "DeadlineSetting",
+      "description": "Monthly TPP submission deadline reminder configuration",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deadlineDay": {
+          "type": "integer"
+        },
+        "cycleMode": {
+          "type": "string",
+          "enum": ["NEXT_MONTH", "CURRENT_MONTH", "ROLLING_TODAY"]
+        },
+        "warningDays": {
+          "type": "integer"
+        },
+        "cutoffTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deadlineDay",
+        "cycleMode",
+        "warningDays",
+        "cutoffTime",
+        "note",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PeriodMetadata": {
+      "title": "PeriodMetadata",
+      "description": "Monthly TPP period header, signatories, and BKPSDM validation state",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bulan": {
+          "type": "integer"
+        },
+        "tahun": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60
+        },
+        "signatories": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "id", "bulan", "tahun", "label", "signatories", "createdAt", "updatedAt"]
+    },
+    "PeriodEmployee": {
+      "title": "PeriodEmployee",
+      "description": "ASN employee TPP validation record within a monthly period",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "periodId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "no": {
+          "type": "integer"
+        },
+        "nama": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "nip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "golongan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "kategori": {
+          "type": "string",
+          "enum": ["PNS", "CPNS", "PPPK"]
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "jabatan": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "kelasJabatan": {
+          "type": "integer"
+        },
+        "tppDasar": {
+          "type": "number"
+        },
+        "skp": {
+          "type": "string",
+          "enum": ["SANGAT BAIK", "BAIK", "BUTUH PERBAIKAN", "KURANG", "SANGAT KURANG", "BELUM DINILAI"]
+        },
+        "penalties": {
+          "type": "object"
+        },
+        "tptgr": {
+          "type": "number"
+        },
+        "pph21TarifOverride": {
+          "type": "number"
+        },
+        "plt": {
+          "type": "object"
+        },
+        "isJftMudaNonPenyetaraan": {
+          "type": "boolean"
+        },
+        "isJftMadya": {
+          "type": "boolean"
+        },
+        "isJftPbj": {
+          "type": "boolean"
+        },
+        "catatan": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "periodId",
+        "id",
+        "no",
+        "nama",
+        "nip",
+        "golongan",
+        "kategori",
+        "unit",
+        "jabatan",
+        "kelasJabatan",
+        "tppDasar",
+        "skp",
+        "penalties",
+        "tptgr",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmployeeDailyLog": {
+      "title": "EmployeeDailyLog",
+      "description": "Monthly daily check-in/check-out attendance log map for one employee",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "periodId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "days": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "periodId", "employeeId", "days", "createdAt", "updatedAt"]
+    },
+    "AuditLogRecord": {
+      "title": "AuditLogRecord",
+      "description": "Immutable audit trail event for TPP data modifications",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "actorRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "employeeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "employeeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "nip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "periodLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "action": {
+          "type": "string",
+          "enum": ["CREATE", "UPDATE", "DELETE", "AUTO_FIX", "SYNC_ABSENSI", "VALIDASI_BKPSDM", "CONFIG_PAGU", "CONFIG_DEADLINE"]
+        },
+        "fieldSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "timestamp",
+        "actorRole",
+        "actorName",
+        "employeeName",
+        "periodLabel",
+        "action",
+        "fieldSummary",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user non-PII profile document"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII storage (email) restricted strictly to owner and admins"
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Trusted admin UID registry"
+    },
+    "/users/{userId}/settings/pagu": {
+      "schema": { "$ref": "#/entities/PaguSetting" },
+      "description": "DPA budget ceiling configuration for the user workspace"
+    },
+    "/users/{userId}/settings/deadline": {
+      "schema": { "$ref": "#/entities/DeadlineSetting" },
+      "description": "Monthly TPP submission deadline configuration for the user workspace"
+    },
+    "/users/{userId}/periods/{periodId}": {
+      "schema": { "$ref": "#/entities/PeriodMetadata" },
+      "description": "Monthly TPP period metadata and signatories"
+    },
+    "/users/{userId}/periods/{periodId}/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/PeriodEmployee" },
+      "description": "ASN employee TPP records for a given period"
+    },
+    "/users/{userId}/periods/{periodId}/dailyLogs/{employeeId}": {
+      "schema": { "$ref": "#/entities/EmployeeDailyLog" },
+      "description": "Daily attendance logs per employee for a given period"
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogRecord" },
+      "description": "Immutable audit trail entries for user workspace changes"
+    }
+  }
+}

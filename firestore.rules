@@ -1,0 +1,423 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPeriodId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 20 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'setdalobar2@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.role is string && data.role in ['OPERATOR', 'ADMIN BAGIAN UMUM']
+        && (data.role == 'OPERATOR' || isAdmin())
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminMember(data, adminUid) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && data.uid is string && data.uid == adminUid && isValidId(data.uid)
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPaguSetting(data, userId) {
+      return data.keys().hasAll(['ownerId', 'monthlyPagu', 'yearlyPagu', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'monthlyPagu', 'yearlyPagu', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.monthlyPagu is number && data.monthlyPagu >= 0 && data.monthlyPagu <= 1000000000000
+        && data.yearlyPagu is number && data.yearlyPagu >= 0 && data.yearlyPagu <= 10000000000000
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeadlineSetting(data, userId) {
+      return data.keys().hasAll(['ownerId', 'deadlineDay', 'cycleMode', 'warningDays', 'cutoffTime', 'note', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'deadlineDay', 'cycleMode', 'warningDays', 'cutoffTime', 'note', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.deadlineDay is int && data.deadlineDay >= 1 && data.deadlineDay <= 31
+        && data.cycleMode is string && data.cycleMode in ['NEXT_MONTH', 'CURRENT_MONTH', 'ROLLING_TODAY']
+        && data.warningDays is int && data.warningDays >= 0 && data.warningDays <= 30
+        && data.cutoffTime is string && data.cutoffTime.size() == 5 && data.cutoffTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.note is string && data.note.size() <= 240
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSignatories(sig) {
+      return sig is map
+        && sig.keys().hasAll([
+          'kota', 'tanggalSurat', 'sekdaNama', 'sekdaNip', 'sekdaJabatan',
+          'bkpsdmNama', 'bkpsdmNip', 'bkpsdmJabatan',
+          'verifikatorNama', 'verifikatorNip', 'statusValidasiBkpsdm'
+        ])
+        && sig.keys().hasOnly([
+          'kota', 'tanggalSurat', 'sekdaNama', 'sekdaNip', 'sekdaJabatan',
+          'bkpsdmNama', 'bkpsdmNip', 'bkpsdmJabatan',
+          'verifikatorNama', 'verifikatorNip', 'statusValidasiBkpsdm'
+        ])
+        && sig.kota is string && sig.kota.size() <= 80
+        && sig.tanggalSurat is string && sig.tanggalSurat.size() <= 80
+        && sig.sekdaNama is string && sig.sekdaNama.size() <= 160
+        && sig.sekdaNip is string && sig.sekdaNip.size() <= 40
+        && sig.sekdaJabatan is string && sig.sekdaJabatan.size() <= 160
+        && sig.bkpsdmNama is string && sig.bkpsdmNama.size() <= 160
+        && sig.bkpsdmNip is string && sig.bkpsdmNip.size() <= 40
+        && sig.bkpsdmJabatan is string && sig.bkpsdmJabatan.size() <= 160
+        && sig.verifikatorNama is string && sig.verifikatorNama.size() <= 160
+        && sig.verifikatorNip is string && sig.verifikatorNip.size() <= 40
+        && sig.statusValidasiBkpsdm is string && sig.statusValidasiBkpsdm in ['SESUAI', 'TIDAK_SESUAI', 'MENUNGGU'];
+    }
+
+    function isValidPeriodMetadata(data, userId, periodId) {
+      return data.keys().hasAll(['ownerId', 'id', 'bulan', 'tahun', 'label', 'signatories', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'bulan', 'tahun', 'label', 'signatories', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.id is string && data.id == periodId && isValidPeriodId(data.id)
+        && data.bulan is int && data.bulan >= 1 && data.bulan <= 12
+        && data.tahun is int && data.tahun >= 2020 && data.tahun <= 2100
+        && data.label is string && data.label.size() >= 3 && data.label.size() <= 60
+        && isValidSignatories(data.signatories)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPenaltyCount(val) {
+      return val is number && val >= 0 && val <= 31;
+    }
+
+    function isValidPenalties(pen) {
+      return pen is map
+        && pen.keys().hasAll(['tmkLebih12', 'tk', 'tmkc', 'apel', 'tl1', 'tl2', 'tl3', 'tl4', 'tl5', 'tl6', 'p1', 'p2', 'p3', 'p4', 'none', 'tu', 'lhk', 'srt', 'tpt'])
+        && pen.keys().hasOnly(['tmkLebih12', 'tk', 'tmkc', 'apel', 'tl1', 'tl2', 'tl3', 'tl4', 'tl5', 'tl6', 'p1', 'p2', 'p3', 'p4', 'none', 'tu', 'lhk', 'srt', 'tpt'])
+        && isValidPenaltyCount(pen.tmkLebih12)
+        && isValidPenaltyCount(pen.tk)
+        && isValidPenaltyCount(pen.tmkc)
+        && isValidPenaltyCount(pen.apel)
+        && isValidPenaltyCount(pen.tl1)
+        && isValidPenaltyCount(pen.tl2)
+        && isValidPenaltyCount(pen.tl3)
+        && isValidPenaltyCount(pen.tl4)
+        && isValidPenaltyCount(pen.tl5)
+        && isValidPenaltyCount(pen.tl6)
+        && isValidPenaltyCount(pen.p1)
+        && isValidPenaltyCount(pen.p2)
+        && isValidPenaltyCount(pen.p3)
+        && isValidPenaltyCount(pen.p4)
+        && isValidPenaltyCount(pen.none)
+        && isValidPenaltyCount(pen.tu)
+        && isValidPenaltyCount(pen.lhk)
+        && isValidPenaltyCount(pen.srt)
+        && isValidPenaltyCount(pen.tpt);
+    }
+
+    function isValidPlt(plt) {
+      return plt is map
+        && plt.keys().hasAll(['jabatanPlt', 'kelasPlt', 'tppPltDasar', 'skpPlt', 'potPltPersen'])
+        && plt.keys().hasOnly(['jabatanPlt', 'kelasPlt', 'tppPltDasar', 'skpPlt', 'potPltPersen'])
+        && plt.jabatanPlt is string && plt.jabatanPlt.size() <= 200
+        && plt.kelasPlt is int && plt.kelasPlt >= 1 && plt.kelasPlt <= 17
+        && plt.tppPltDasar is number && plt.tppPltDasar >= 0 && plt.tppPltDasar <= 200000000
+        && plt.skpPlt is string && plt.skpPlt in ['SANGAT BAIK', 'BAIK', 'BUTUH PERBAIKAN', 'KURANG', 'SANGAT KURANG', 'BELUM DINILAI']
+        && plt.potPltPersen is number && plt.potPltPersen >= 0 && plt.potPltPersen <= 100;
+    }
+
+    function isValidPeriodEmployee(data, userId, periodId, employeeId) {
+      return data.keys().hasAll([
+          'ownerId', 'periodId', 'id', 'no', 'nama', 'nip', 'golongan', 'kategori',
+          'unit', 'jabatan', 'kelasJabatan', 'tppDasar', 'skp', 'penalties', 'tptgr',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'periodId', 'id', 'no', 'nama', 'nip', 'golongan', 'kategori',
+          'unit', 'jabatan', 'kelasJabatan', 'tppDasar', 'skp', 'penalties', 'tptgr',
+          'pph21TarifOverride', 'plt', 'isJftMudaNonPenyetaraan', 'isJftMadya', 'isJftPbj',
+          'catatan', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.periodId is string && data.periodId == periodId && isValidPeriodId(data.periodId)
+        && data.id is string && data.id == employeeId && isValidId(data.id)
+        && data.no is int && data.no >= 1 && data.no <= 5000
+        && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 160
+        && data.nip is string && data.nip.size() <= 40
+        && data.golongan is string && data.golongan.size() >= 1 && data.golongan.size() <= 20
+        && data.kategori is string && data.kategori in ['PNS', 'CPNS', 'PPPK']
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 120
+        && data.jabatan is string && data.jabatan.size() >= 1 && data.jabatan.size() <= 200
+        && data.kelasJabatan is int && data.kelasJabatan >= 1 && data.kelasJabatan <= 17
+        && data.tppDasar is number && data.tppDasar >= 0 && data.tppDasar <= 200000000
+        && data.skp is string && data.skp in ['SANGAT BAIK', 'BAIK', 'BUTUH PERBAIKAN', 'KURANG', 'SANGAT KURANG', 'BELUM DINILAI']
+        && isValidPenalties(data.penalties)
+        && data.tptgr is number && data.tptgr >= 0 && data.tptgr <= 200000000
+        && (!('pph21TarifOverride' in data) || (data.pph21TarifOverride is number && data.pph21TarifOverride >= 0 && data.pph21TarifOverride <= 1))
+        && (!('plt' in data) || data.plt == null || isValidPlt(data.plt))
+        && (!('isJftMudaNonPenyetaraan' in data) || data.isJftMudaNonPenyetaraan is bool)
+        && (!('isJftMadya' in data) || data.isJftMadya is bool)
+        && (!('isJftPbj' in data) || data.isJftPbj is bool)
+        && (!('catatan' in data) || (data.catatan is string && data.catatan.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyLog(data, userId, periodId, employeeId) {
+      return data.keys().hasAll(['ownerId', 'periodId', 'employeeId', 'days', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'periodId', 'employeeId', 'days', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.periodId is string && data.periodId == periodId && isValidPeriodId(data.periodId)
+        && data.employeeId is string && data.employeeId == employeeId && isValidId(data.employeeId)
+        && data.days is map && data.days.size() <= 31
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, userId, logId) {
+      return data.keys().hasAll(['ownerId', 'id', 'timestamp', 'actorRole', 'actorName', 'employeeName', 'periodLabel', 'action', 'fieldSummary', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'timestamp', 'actorRole', 'actorName', 'employeeId', 'employeeName', 'nip', 'periodLabel', 'action', 'fieldSummary', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.id is string && data.id == logId && isValidId(data.id)
+        && data.timestamp is string && data.timestamp.size() >= 10 && data.timestamp.size() <= 40
+        && data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 60
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && (!('employeeId' in data) || (data.employeeId is string && data.employeeId.size() <= 128))
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 160
+        && (!('nip' in data) || (data.nip is string && data.nip.size() <= 40))
+        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 60
+        && data.action is string && data.action in ['CREATE', 'UPDATE', 'DELETE', 'AUTO_FIX', 'SYNC_ABSENSI', 'VALIDASI_BKPSDM', 'CONFIG_PAGU', 'CONFIG_DEADLINE']
+        && data.fieldSummary is string && data.fieldSummary.size() >= 1 && data.fieldSummary.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(adminUid) && isAdmin() && isValidAdminMember(incoming(), adminUid) && incoming().createdAt == request.time;
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']) && incoming().role == existing().role)
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // PII Isolated Private Subcollection
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && docId == 'info'
+          && (isOwner(userId) || isAdmin())
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && docId == 'info'
+          && (isOwner(userId) || isAdmin())
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if isValidId(userId) && docId == 'info' && isAdmin();
+      }
+
+      // Workspace Settings (Pagu & Deadline)
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && settingId in ['pagu', 'deadline'] && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
+        allow create: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (settingId == 'pagu' && isValidPaguSetting(incoming(), userId)) ||
+            (settingId == 'deadline' && isValidDeadlineSetting(incoming(), userId))
+          );
+        allow update: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (settingId == 'pagu' && isValidPaguSetting(incoming(), userId) && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['monthlyPagu', 'yearlyPagu', 'updatedBy', 'updatedAt']))) ||
+            (settingId == 'deadline' && isValidDeadlineSetting(incoming(), userId) && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['deadlineDay', 'cycleMode', 'warningDays', 'cutoffTime', 'note', 'updatedBy', 'updatedAt'])))
+          );
+        allow delete: if isValidId(userId) && settingId in ['pagu', 'deadline'] && isAdmin();
+      }
+
+      // Monthly TPP Periods
+      match /periods/{periodId} {
+        allow get: if isValidId(userId) && isValidPeriodId(periodId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
+        allow create: if isValidId(userId)
+          && isValidPeriodId(periodId)
+          && (isOwner(userId) || isAdmin())
+          && isValidPeriodMetadata(incoming(), userId, periodId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidPeriodId(periodId)
+          && (isOwner(userId) || isAdmin())
+          && isValidPeriodMetadata(incoming(), userId, periodId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              existing().signatories.statusValidasiBkpsdm != 'SESUAI' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['signatories', 'label', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidPeriodId(periodId) && (isOwner(userId) || isAdmin());
+
+        // ASN Employees in Period
+        match /employees/{employeeId} {
+          allow get: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
+          allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
+          allow create: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && isValidPeriodEmployee(incoming(), userId, periodId, employeeId)
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && isValidPeriodEmployee(incoming(), userId, periodId, employeeId)
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
+            && incoming().ownerId == existing().ownerId
+            && incoming().periodId == existing().periodId
+            && incoming().id == existing().id
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (
+              isAdmin() ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'no', 'nama', 'nip', 'golongan', 'kategori', 'unit', 'jabatan',
+                'kelasJabatan', 'tppDasar', 'skp', 'penalties', 'tptgr',
+                'pph21TarifOverride', 'plt', 'isJftMudaNonPenyetaraan',
+                'isJftMadya', 'isJftPbj', 'catatan', 'updatedAt'
+              ])
+            );
+          allow delete: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
+        }
+
+        // Daily Attendance Logs per Employee
+        match /dailyLogs/{employeeId} {
+          allow get: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
+          allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
+          allow create: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && isValidDailyLog(incoming(), userId, periodId, employeeId)
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time;
+          allow update: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && isValidDailyLog(incoming(), userId, periodId, employeeId)
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
+            && incoming().ownerId == existing().ownerId
+            && incoming().periodId == existing().periodId
+            && incoming().employeeId == existing().employeeId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['days', 'updatedAt']));
+          allow delete: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
+            && (isOwner(userId) || isAdmin())
+            && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
+        }
+      }
+
+      // Immutable Audit Logs
+      match /auditLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
+        allow create: if isValidId(userId) && isValidId(logId)
+          && (isOwner(userId) || isAdmin())
+          && isValidAuditLog(incoming(), userId, logId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && isAdmin();
+      }
+    }
+  }
+}

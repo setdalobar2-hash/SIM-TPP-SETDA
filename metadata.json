@@ -1,0 +1,6 @@
+{
+  "name": "SIP-TPP Setda Lombok Barat",
+  "description": "Sistem Rekapitulasi, Kalkulator Absensi, dan Verifikasi Otomatis Tambahan Penghasilan Pegawai (TPP) ASN Sekretariat Daerah Kabupaten Lombok Barat sesuai Perbup No. 98 Tahun 2025.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

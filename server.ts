@@ -1,0 +1,796 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  createSihawaOperatorChallenge,
+  fetchSihawaDashboard,
+  fetchSihawaOperatorDailyPresence,
+  loginSihawaOperator,
+  logoutSihawaOperator,
+  validateSihawaDashboardParams,
+} from './server/sihawaClient.ts';
+
+const PORT = 3000;
+const ADMIN_ROLE = 'ADMIN BAGIAN UMUM';
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const CREDENTIAL_FILE = path.join(DATA_DIR, 'admin-credential.json');
+const AUDIT_FILE = path.join(DATA_DIR, 'audit-logs.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'pagu-settings.json');
+const DEADLINE_SETTINGS_FILE = path.join(DATA_DIR, 'deadline-settings.json');
+
+const SESSION_KEY_MATERIAL =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? crypto.createHash('sha256').update(process.env.SESSION_SECRET.trim()).digest()
+    : crypto.randomBytes(32);
+
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 jam sesi kerja
+const revokedTokenIds = new Set<string>();
+
+interface StoredCredential {
+  role: string;
+  adminName: string;
+  salt: string;
+  hash: string;
+  algorithm: 'scrypt-v1';
+  createdAt: string;
+}
+
+interface SessionClaims {
+  jti: string;
+  role: string;
+  adminName: string;
+  iat: number;
+  exp: number;
+}
+
+export interface ServerAuditLog {
+  id: string;
+  timestamp: string;
+  actorRole: 'ADMIN BAGIAN UMUM';
+  actorName: string;
+  employeeId?: string;
+  employeeName: string;
+  nip?: string;
+  periodLabel: string;
+  action: string;
+  fieldSummary: string;
+  checksum: string;
+}
+
+export interface PaguSettings {
+  monthlyPagu: number;
+  yearlyPagu: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface DeadlineSettings {
+  deadlineDay: number;
+  cycleMode: 'NEXT_MONTH' | 'CURRENT_MONTH' | 'ROLLING_TODAY';
+  warningDays: number;
+  cutoffTime: string;
+  note: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+}
+
+function hashWithScrypt(password: string, saltHex?: string): { salt: string; hash: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash: derived };
+}
+
+function verifyScrypt(password: string, saltHex: string, expectedHashHex: string): boolean {
+  try {
+    const derivedBuf = crypto.scryptSync(password, saltHex, 64);
+    const expectedBuf = Buffer.from(expectedHashHex, 'hex');
+    if (derivedBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+function readStoredCredential(): StoredCredential | null {
+  try {
+    if (!fs.existsSync(CREDENTIAL_FILE)) return null;
+    const raw = fs.readFileSync(CREDENTIAL_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as StoredCredential;
+    if (parsed && parsed.salt && parsed.hash) return parsed;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredCredential(cred: StoredCredential): void {
+  ensureDataDir();
+  fs.writeFileSync(CREDENTIAL_FILE, JSON.stringify(cred, null, 2), { mode: 0o600 });
+}
+
+function getEnvPasscode(): string {
+  return (process.env.ADMIN_PASSCODE || '').trim();
+}
+
+function constantTimeEqualsString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+// AES-256-GCM + HMAC-SHA256 encrypted Bearer token
+function issueEncryptedSessionToken(adminName: string): {
+  token: string;
+  claims: SessionClaims;
+} {
+  const now = Date.now();
+  const claims: SessionClaims = {
+    jti: crypto.randomUUID(),
+    role: ADMIN_ROLE,
+    adminName,
+    iat: now,
+    exp: now + TOKEN_TTL_MS,
+  };
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', SESSION_KEY_MATERIAL, iv);
+  const plaintext = Buffer.from(JSON.stringify(claims), 'utf8');
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const body = `${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+  const sig = crypto
+    .createHmac('sha256', SESSION_KEY_MATERIAL)
+    .update(body)
+    .digest('base64url');
+  return { token: `${body}.${sig}`, claims };
+}
+
+function verifyEncryptedSessionToken(token: string): SessionClaims | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 4) return null;
+    const [ivB64, tagB64, ctB64, sigB64] = parts;
+    const body = `${ivB64}.${tagB64}.${ctB64}`;
+    const expectedSig = crypto
+      .createHmac('sha256', SESSION_KEY_MATERIAL)
+      .update(body)
+      .digest();
+    const actualSig = Buffer.from(sigB64, 'base64url');
+    if (expectedSig.length !== actualSig.length) return null;
+    if (!crypto.timingSafeEqual(expectedSig, actualSig)) return null;
+
+    const iv = Buffer.from(ivB64, 'base64url');
+    const tag = Buffer.from(tagB64, 'base64url');
+    const ct = Buffer.from(ctB64, 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', SESSION_KEY_MATERIAL, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+    const claims = JSON.parse(decrypted) as SessionClaims;
+
+    if (!claims || !claims.jti || claims.role !== ADMIN_ROLE) return null;
+    if (revokedTokenIds.has(claims.jti)) return null;
+    if (typeof claims.exp !== 'number' || Date.now() > claims.exp) return null;
+
+    return claims;
+  } catch {
+    return null;
+  }
+}
+
+function computeAuditChecksum(entry: Omit<ServerAuditLog, 'checksum'>): string {
+  const payload = `${entry.id}|${entry.timestamp}|${entry.actorRole}|${entry.actorName}|${entry.employeeName}|${entry.periodLabel}|${entry.action}|${entry.fieldSummary}`;
+  return crypto
+    .createHmac('sha256', SESSION_KEY_MATERIAL)
+    .update(payload)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+function readAuditLogs(): ServerAuditLog[] {
+  ensureDataDir();
+  try {
+    if (fs.existsSync(AUDIT_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AUDIT_FILE, 'utf-8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore corrupt read
+  }
+  const initialBase: Array<Omit<ServerAuditLog, 'checksum'>> = [
+    {
+      id: 'aud-seed-1',
+      timestamp: '2026-10-08T08:30:00.000Z',
+      actorRole: ADMIN_ROLE,
+      actorName: 'Admin Bagian Umum',
+      employeeId: 'okt-pns-13',
+      employeeName: 'IVAN RENALDI SUDARSO, S.Tr.IP',
+      nip: '200007162022081002',
+      periodLabel: 'Oktober 2026',
+      action: 'SYNC_ABSENSI',
+      fieldSummary: 'Sinkronisasi presensi harian (TL1: 7, TL2: 5, TL3: 3, P1: 1)',
+    },
+    {
+      id: 'aud-seed-2',
+      timestamp: '2026-10-08T09:15:00.000Z',
+      actorRole: ADMIN_ROLE,
+      actorName: 'Admin Bagian Umum',
+      employeeId: 'okt-pns-30',
+      employeeName: 'SUHARTA WIJAYA, S.H',
+      nip: '197008142009011006',
+      periodLabel: 'Oktober 2026',
+      action: 'UPDATE',
+      fieldSummary: 'Pembaruan rekap disiplin Pasal 19 (TK: 4, TL2: 4, TL3: 7)',
+    },
+    {
+      id: 'aud-seed-3',
+      timestamp: '2026-10-08T10:05:00.000Z',
+      actorRole: ADMIN_ROLE,
+      actorName: 'Admin Bagian Umum',
+      employeeId: 'okt-pns-49',
+      employeeName: 'ZUL FIKRI, S.Adm',
+      nip: '198108172010011033',
+      periodLabel: 'Oktober 2026',
+      action: 'UPDATE',
+      fieldSummary: 'Verifikasi penyesuaian beban SKP & TPTGR',
+    },
+  ];
+  const seeded = initialBase.map((e) => ({ ...e, checksum: computeAuditChecksum(e) }));
+  fs.writeFileSync(AUDIT_FILE, JSON.stringify(seeded, null, 2), { mode: 0o600 });
+  return seeded;
+}
+
+function writeAuditLogs(logs: ServerAuditLog[]): void {
+  ensureDataDir();
+  fs.writeFileSync(AUDIT_FILE, JSON.stringify(logs.slice(0, 500), null, 2), { mode: 0o600 });
+}
+
+function readPaguSettings(): PaguSettings {
+  ensureDataDir();
+  try {
+    if (fs.existsSync(SETTINGS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8')) as PaguSettings;
+      if (parsed && typeof parsed.monthlyPagu === 'number') return parsed;
+    }
+  } catch {
+    // fallback default
+  }
+  const def: PaguSettings = {
+    monthlyPagu: 360000000,
+    yearlyPagu: 4320000000,
+    updatedAt: new Date().toISOString(),
+    updatedBy: ADMIN_ROLE,
+  };
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(def, null, 2), { mode: 0o600 });
+  return def;
+}
+
+function writePaguSettings(settings: PaguSettings): void {
+  ensureDataDir();
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), { mode: 0o600 });
+}
+
+function readDeadlineSettings(): DeadlineSettings {
+  ensureDataDir();
+  try {
+    if (fs.existsSync(DEADLINE_SETTINGS_FILE)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(DEADLINE_SETTINGS_FILE, 'utf-8')
+      ) as DeadlineSettings;
+      if (parsed && typeof parsed.deadlineDay === 'number') return parsed;
+    }
+  } catch {
+    // fallback default
+  }
+  const def: DeadlineSettings = {
+    deadlineDay: 30,
+    cycleMode: 'NEXT_MONTH',
+    warningDays: 5,
+    cutoffTime: '16:00',
+    note: 'Batas akhir unggah Form Validasi & SPTJM ke BKPSDM/BPKAD',
+    updatedAt: new Date().toISOString(),
+    updatedBy: ADMIN_ROLE,
+  };
+  fs.writeFileSync(DEADLINE_SETTINGS_FILE, JSON.stringify(def, null, 2), { mode: 0o600 });
+  return def;
+}
+
+function writeDeadlineSettings(settings: DeadlineSettings): void {
+  ensureDataDir();
+  fs.writeFileSync(DEADLINE_SETTINGS_FILE, JSON.stringify(settings, null, 2), { mode: 0o600 });
+}
+
+interface AuthenticatedRequest extends Request {
+  adminSession?: SessionClaims;
+}
+
+function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  if (!authHeader.startsWith('Bearer ')) return null;
+  return authHeader.slice(7).trim();
+}
+
+function requireAdminAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Autentikasi ADMIN BAGIAN UMUM diperlukan.' });
+    return;
+  }
+  const claims = verifyEncryptedSessionToken(token);
+  if (!claims) {
+    res.status(401).json({ error: 'Sesi terenkripsi tidak valid atau telah berakhir.' });
+    return;
+  }
+  req.adminSession = claims;
+  next();
+}
+
+async function startServer(): Promise<void> {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  // Auth status endpoint (public metadata only, never exposes credentials)
+  app.get('/api/auth/status', (req: Request, res: Response) => {
+    const envPass = getEnvPasscode();
+    const stored = readStoredCredential();
+    const token = extractBearerToken(req);
+    const session = token ? verifyEncryptedSessionToken(token) : null;
+
+    res.json({
+      role: ADMIN_ROLE,
+      hasEnvPasscode: envPass.length > 0,
+      needsSetup: envPass.length === 0 && stored === null,
+      authenticated: session !== null,
+      adminName: session?.adminName || stored?.adminName || 'Operator Bagian Umum',
+      encryptionScheme: 'AES-256-GCM + Scrypt + HMAC-SHA256',
+    });
+  });
+
+  // First-run setup endpoint (only active when ADMIN_PASSCODE env is unset and no credential stored yet)
+  app.post('/api/auth/setup', (req: Request, res: Response) => {
+    if (getEnvPasscode().length > 0) {
+      res.status(409).json({
+        error: 'Sandi admin telah dikonfigurasi melalui environment server.',
+      });
+      return;
+    }
+    if (readStoredCredential() !== null) {
+      res.status(409).json({
+        error: 'Kredensial ADMIN BAGIAN UMUM sudah diaktifkan. Silakan login.',
+      });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const adminNameRaw =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim() : '';
+    const adminName = adminNameRaw.length > 0 ? adminNameRaw.slice(0, 60) : 'Operator Bagian Umum';
+
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({
+        error: 'Sandi minimal 6 karakter dan maksimal 128 karakter.',
+      });
+      return;
+    }
+
+    const { salt, hash } = hashWithScrypt(password);
+    writeStoredCredential({
+      role: ADMIN_ROLE,
+      adminName,
+      salt,
+      hash,
+      algorithm: 'scrypt-v1',
+      createdAt: new Date().toISOString(),
+    });
+
+    const { token, claims } = issueEncryptedSessionToken(adminName);
+    res.status(201).json({
+      token,
+      role: claims.role,
+      adminName: claims.adminName,
+      expiresAt: claims.exp,
+    });
+  });
+
+  const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+  const RATE_WINDOW_MS = 5 * 60 * 1000;
+  const MAX_FAILED_ATTEMPTS = 15;
+
+  function getClientKey(req: Request): string {
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) {
+      return fwd.split(',')[0].trim();
+    }
+    return req.ip || 'local';
+  }
+
+  function checkRateLimit(clientKey: string): boolean {
+    const now = Date.now();
+    const rec = loginAttempts.get(clientKey);
+    if (!rec || now > rec.resetAt) return true;
+    return rec.count < MAX_FAILED_ATTEMPTS;
+  }
+
+  function recordFailedAttempt(clientKey: string): void {
+    const now = Date.now();
+    const rec = loginAttempts.get(clientKey);
+    if (!rec || now > rec.resetAt) {
+      loginAttempts.set(clientKey, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    } else {
+      rec.count += 1;
+    }
+  }
+
+  // Encrypted Admin Login
+  app.post('/api/auth/login', (req: Request, res: Response) => {
+    const clientKey = getClientKey(req);
+    if (!checkRateLimit(clientKey)) {
+      res.status(429).json({
+        error: 'Terlalu banyak percobaan sandi yang salah. Silakan tunggu beberapa menit.',
+      });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const adminNameInput =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim() : '';
+
+    if (!password) {
+      res.status(400).json({ error: 'Sandi wajib diisi.' });
+      return;
+    }
+
+    const envPass = getEnvPasscode();
+    const stored = readStoredCredential();
+
+    if (envPass.length > 0) {
+      if (!constantTimeEqualsString(password, envPass)) {
+        recordFailedAttempt(clientKey);
+        res.status(401).json({ error: 'Sandi ADMIN BAGIAN UMUM tidak sesuai.' });
+        return;
+      }
+      loginAttempts.delete(clientKey);
+      const resolvedName =
+        adminNameInput.length > 0 ? adminNameInput.slice(0, 60) : 'Operator Bagian Umum';
+      const { token, claims } = issueEncryptedSessionToken(resolvedName);
+      res.json({
+        token,
+        role: claims.role,
+        adminName: claims.adminName,
+        expiresAt: claims.exp,
+      });
+      return;
+    }
+
+    if (!stored) {
+      res.status(409).json({
+        error: 'Akun ADMIN BAGIAN UMUM belum diaktifkan. Silakan lakukan aktivasi sandi pertama kali.',
+      });
+      return;
+    }
+
+    const valid = verifyScrypt(password, stored.salt, stored.hash);
+    if (!valid) {
+      recordFailedAttempt(clientKey);
+      res.status(401).json({ error: 'Sandi ADMIN BAGIAN UMUM tidak sesuai.' });
+      return;
+    }
+
+    loginAttempts.delete(clientKey);
+    const resolvedName =
+      adminNameInput.length > 0 ? adminNameInput.slice(0, 60) : stored.adminName;
+    const { token, claims } = issueEncryptedSessionToken(resolvedName);
+    res.json({
+      token,
+      role: claims.role,
+      adminName: claims.adminName,
+      expiresAt: claims.exp,
+    });
+  });
+
+  app.post('/api/auth/logout', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      const claims = verifyEncryptedSessionToken(token);
+      if (claims?.jti) {
+        revokedTokenIds.add(claims.jti);
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  // Protected Audit Trail endpoints
+  app.get('/api/audit-logs', requireAdminAuth, (_req: AuthenticatedRequest, res: Response) => {
+    const logs = readAuditLogs();
+    res.json({ logs });
+  });
+
+  app.post('/api/audit-logs', requireAdminAuth, (req: AuthenticatedRequest, res: Response) => {
+    const body = req.body || {};
+    const action = typeof body.action === 'string' ? body.action.trim().slice(0, 40) : '';
+    const employeeName =
+      typeof body.employeeName === 'string' ? body.employeeName.trim().slice(0, 120) : '';
+    const periodLabel =
+      typeof body.periodLabel === 'string' ? body.periodLabel.trim().slice(0, 60) : '';
+    const fieldSummary =
+      typeof body.fieldSummary === 'string' ? body.fieldSummary.trim().slice(0, 300) : '';
+
+    if (!action || !employeeName || !periodLabel || !fieldSummary) {
+      res.status(400).json({ error: 'Data log audit tidak lengkap.' });
+      return;
+    }
+
+    const baseEntry: Omit<ServerAuditLog, 'checksum'> = {
+      id: `aud-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      timestamp: new Date().toISOString(),
+      actorRole: ADMIN_ROLE,
+      actorName: req.adminSession?.adminName || 'Admin Bagian Umum',
+      employeeId: typeof body.employeeId === 'string' ? body.employeeId.slice(0, 80) : undefined,
+      employeeName,
+      nip: typeof body.nip === 'string' ? body.nip.slice(0, 30) : undefined,
+      periodLabel,
+      action,
+      fieldSummary,
+    };
+
+    const entry: ServerAuditLog = {
+      ...baseEntry,
+      checksum: computeAuditChecksum(baseEntry),
+    };
+
+    const current = readAuditLogs();
+    const updated = [entry, ...current].slice(0, 500);
+    writeAuditLogs(updated);
+    res.status(201).json({ entry });
+  });
+
+  // Protected Pagu Anggaran settings endpoints
+  app.get('/api/settings/pagu', requireAdminAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ settings: readPaguSettings() });
+  });
+
+  app.put('/api/settings/pagu', requireAdminAuth, (req: AuthenticatedRequest, res: Response) => {
+    const monthlyRaw = Number(req.body?.monthlyPagu);
+    const yearlyRaw = Number(req.body?.yearlyPagu);
+    if (!Number.isFinite(monthlyRaw) || monthlyRaw < 0 || !Number.isFinite(yearlyRaw) || yearlyRaw < 0) {
+      res.status(400).json({ error: 'Nominal pagu anggaran tidak valid.' });
+      return;
+    }
+    const nextSettings: PaguSettings = {
+      monthlyPagu: Math.round(monthlyRaw),
+      yearlyPagu: Math.round(yearlyRaw),
+      updatedAt: new Date().toISOString(),
+      updatedBy: `${ADMIN_ROLE} (${req.adminSession?.adminName || 'Operator'})`,
+    };
+    writePaguSettings(nextSettings);
+    res.json({ settings: nextSettings });
+  });
+
+  // Protected Deadline Pengajuan settings endpoints
+  app.get('/api/settings/deadline', requireAdminAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ settings: readDeadlineSettings() });
+  });
+
+  app.put('/api/settings/deadline', requireAdminAuth, (req: AuthenticatedRequest, res: Response) => {
+    const dayRaw = Number(req.body?.deadlineDay);
+    const warningRaw = Number(req.body?.warningDays);
+    const cycleModeRaw = req.body?.cycleMode;
+    const cutoffRaw = typeof req.body?.cutoffTime === 'string' ? req.body.cutoffTime.trim() : '';
+    const noteRaw = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
+
+    if (!Number.isInteger(dayRaw) || dayRaw < 1 || dayRaw > 31) {
+      res.status(400).json({ error: 'Tanggal batas pengajuan harus antara 1 sampai 31.' });
+      return;
+    }
+    if (!Number.isInteger(warningRaw) || warningRaw < 0 || warningRaw > 30) {
+      res.status(400).json({ error: 'Ambang hari peringatan harus antara 0 sampai 30.' });
+      return;
+    }
+    if (
+      cycleModeRaw !== 'NEXT_MONTH' &&
+      cycleModeRaw !== 'CURRENT_MONTH' &&
+      cycleModeRaw !== 'ROLLING_TODAY'
+    ) {
+      res.status(400).json({ error: 'Mode siklus batas pengajuan tidak valid.' });
+      return;
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(cutoffRaw)) {
+      res.status(400).json({ error: 'Format jam batas harus HH:MM (contoh 16:00).' });
+      return;
+    }
+
+    const nextSettings: DeadlineSettings = {
+      deadlineDay: dayRaw,
+      cycleMode: cycleModeRaw,
+      warningDays: warningRaw,
+      cutoffTime: cutoffRaw,
+      note: noteRaw.slice(0, 200) || 'Batas akhir pengajuan TPP bulanan',
+      updatedAt: new Date().toISOString(),
+      updatedBy: `${ADMIN_ROLE} (${req.adminSession?.adminName || 'Operator'})`,
+    };
+    writeDeadlineSettings(nextSettings);
+    res.json({ settings: nextSettings });
+  });
+
+  // =========================================================================
+  // Integrasi Portal SIHAWA Kabupaten Lombok Barat (https://sihawa.lombokbaratkab.go.id)
+  // =========================================================================
+  function requireClientAjaxHeader(req: Request, res: Response, next: NextFunction): void {
+    const requestedWith = req.headers['x-requested-with'];
+    if (requestedWith !== 'SIP-TPP-Client') {
+      res.status(403).json({ error: 'Permintaan integrasi SIHAWA tidak valid.' });
+      return;
+    }
+    next();
+  }
+
+  app.get('/api/sihawa/dashboard', async (req: Request, res: Response) => {
+    try {
+      const { division, tpp } = validateSihawaDashboardParams(
+        req.query.division,
+        req.query.tpp
+      );
+      const forceRefresh = req.query.refresh === '1';
+      const payload = await fetchSihawaDashboard(division, tpp, forceRefresh);
+      res.json(payload);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengambil data langsung dari portal SIHAWA Lombok Barat.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get('/api/sihawa/operator/challenge', async (_req: Request, res: Response) => {
+    try {
+      const challenge = await createSihawaOperatorChallenge();
+      res.json(challenge);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal memuat captcha login SIHAWA.';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post(
+    '/api/sihawa/operator/login',
+    requireClientAjaxHeader,
+    async (req: Request, res: Response) => {
+      const clientKey = `sihawa:${getClientKey(req)}`;
+      if (!checkRateLimit(clientKey)) {
+        res.status(429).json({
+          error: 'Terlalu banyak percobaan login SIHAWA. Silakan tunggu beberapa menit.',
+        });
+        return;
+      }
+
+      const challengeId =
+        typeof req.body?.challengeId === 'string' ? req.body.challengeId.trim() : '';
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const captchaText =
+        typeof req.body?.captchaText === 'string' ? req.body.captchaText.trim() : '';
+
+      if (!challengeId || !username || !password || !captchaText) {
+        res.status(400).json({
+          error: 'NIP/Username, password, dan kode captcha SIHAWA wajib diisi.',
+        });
+        return;
+      }
+      if (username.length > 80 || password.length > 128 || captchaText.length > 20) {
+        res.status(400).json({ error: 'Panjang input login SIHAWA melebihi batas.' });
+        return;
+      }
+
+      try {
+        const session = await loginSihawaOperator({
+          challengeId,
+          username,
+          password,
+          captchaText,
+        });
+        loginAttempts.delete(clientKey);
+        res.json(session);
+      } catch (err) {
+        recordFailedAttempt(clientKey);
+        const message =
+          err instanceof Error ? err.message : 'Gagal menghubungkan akun SIHAWA.';
+        res.status(401).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sihawa/operator/fetch-daily',
+    requireClientAjaxHeader,
+    async (req: Request, res: Response) => {
+      const sessionId =
+        typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const rawCat = req.body?.category;
+      const category: 'PNS' | 'PPPK' | 'ALL' =
+        rawCat === 'PNS' || rawCat === 'PPPK' || rawCat === 'ALL' ? rawCat : 'ALL';
+      const rawMode = req.body?.syncMode;
+      const syncMode =
+        rawMode === 'DAILY_UNIT' ||
+        rawMode === 'HISTORY_CURRENT' ||
+        rawMode === 'HISTORY_PREVIOUS' ||
+        rawMode === 'AUTO'
+          ? rawMode
+          : 'AUTO';
+      const dateIso =
+        typeof req.body?.dateIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.dateIso)
+          ? req.body.dateIso
+          : undefined;
+
+      if (!sessionId) {
+        res.status(400).json({ error: 'ID sesi Operator SIHAWA wajib disertakan.' });
+        return;
+      }
+
+      try {
+        const result = await fetchSihawaOperatorDailyPresence(
+          sessionId,
+          category,
+          dateIso,
+          syncMode
+        );
+        res.json(result);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal mengambil daftar presensi harian SIHAWA.';
+        res.status(502).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sihawa/operator/logout',
+    requireClientAjaxHeader,
+    (req: Request, res: Response) => {
+      const sessionId =
+        typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      if (sessionId) {
+        logoutSihawaOperator(sessionId);
+      }
+      res.json({ ok: true });
+    }
+  );
+
+  // Ensure unmatched /api/* endpoints always return JSON rather than HTML SPA fallback
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan pada server aplikasi.' });
+  });
+
+  // Vite dev middleware or production static assets
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`SIP-TPP Setda Lombok Barat server berjalan di port ${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Gagal memulai server:', err);
+  process.exit(1);
+});
