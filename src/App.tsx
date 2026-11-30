@@ -26,6 +26,7 @@ import {
   batchUpdatePeriodEmployeesAndLogs,
   deleteEmployeeDoc,
   ensureWorkspaceInitialized,
+  isPeriodPersisting,
   persistFullPeriodToFirestore,
   saveDeadlineSettingDoc,
   savePaguSettingDoc,
@@ -70,6 +71,27 @@ function getDefaultActivePeriodId(list: PeriodReport[]): string {
   return list.find((p) => p.id === '2026-10')?.id || list[0]?.id || '2026-10';
 }
 
+function cloneEmployeesForNewPeriod(
+  sourceEmployees: EmployeeRecord[],
+  targetId: string
+): EmployeeRecord[] {
+  const seenIds = new Set<string>();
+  return sourceEmployees.map((e, idx) => {
+    const baseId = `${targetId}-${e.no}-${e.kategori.toLowerCase()}`;
+    let uniqueId = baseId;
+    if (seenIds.has(uniqueId)) {
+      uniqueId = `${baseId}-${idx + 1}`;
+    }
+    seenIds.add(uniqueId);
+    return {
+      ...e,
+      id: uniqueId,
+      penalties: { ...EMPTY_PENALTIES },
+      skp: 'BAIK',
+    };
+  });
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfileContext | null>(null);
@@ -82,6 +104,7 @@ export default function App() {
 
   const [periods, setPeriods] = useState<PeriodReport[]>(() => createInitialPeriods());
   const [persistedPeriodIds, setPersistedPeriodIds] = useState<Set<string>>(() => new Set());
+  const [persistSyncTick, setPersistSyncTick] = useState(0);
   const [activePeriodId, setActivePeriodId] = useState<string>(() =>
     getDefaultActivePeriodId(createInitialPeriods())
   );
@@ -235,7 +258,7 @@ export default function App() {
       unsubSettings();
       unsubAudit();
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile, sessionMode]);
 
   // Subscribe to employees and dailyLogs of the currently active period when persisted in Firestore
   const isActivePeriodPersisted = persistedPeriodIds.has(activePeriodId);
@@ -247,6 +270,7 @@ export default function App() {
       uid,
       activePeriodId,
       (cloudEmployees) => {
+        if (isPeriodPersisting(uid, activePeriodId)) return;
         setPeriods((prevList) =>
           prevList.map((p) =>
             p.id === activePeriodId ? { ...p, employees: cloudEmployees } : p
@@ -254,6 +278,7 @@ export default function App() {
         );
       },
       (cloudDailyLogs) => {
+        if (isPeriodPersisting(uid, activePeriodId)) return;
         setPeriods((prevList) =>
           prevList.map((p) =>
             p.id === activePeriodId ? { ...p, dailyLogs: cloudDailyLogs } : p
@@ -265,7 +290,7 @@ export default function App() {
     return () => {
       unsubDetails();
     };
-  }, [authReady, userProfile, activePeriodId, isActivePeriodPersisted]);
+  }, [authReady, userProfile, sessionMode, activePeriodId, isActivePeriodPersisted, persistSyncTick]);
 
   const activePeriod = useMemo(
     () => periods.find((p) => p.id === activePeriodId) || periods[0],
@@ -628,16 +653,12 @@ export default function App() {
         );
       }
     } else {
-      const latest = [...periods].sort((a, b) =>
+      const populatedPeriods = periods.filter((p) => p.employees.length > 0);
+      const latest = [...(populatedPeriods.length > 0 ? populatedPeriods : periods)].sort((a, b) =>
         a.tahun !== b.tahun ? b.tahun - a.tahun : b.bulan - a.bulan
       )[0];
       const cal = getMonthCalendar(resolvedBulan, resolvedTahun);
-      const nextEmployees: EmployeeRecord[] = latest.employees.map((e) => ({
-        ...e,
-        id: `${targetId}-${e.no}-${e.kategori.toLowerCase()}`,
-        penalties: { ...EMPTY_PENALTIES },
-        skp: 'BAIK',
-      }));
+      const nextEmployees = cloneEmployeesForNewPeriod(latest.employees, targetId);
       const baseLogs: Record<string, Record<number, DailyAttendanceCell>> = {};
       for (const emp of nextEmployees) {
         baseLogs[emp.id] = generateSampleMonthlyLogsFromPenalties(emp.penalties, cal);
@@ -662,7 +683,9 @@ export default function App() {
         )
       );
       if (userProfile && sessionMode === 'firebase') {
-        void persistFullPeriodToFirestore(userProfile.uid, updatedOrCreatedPeriod);
+        void persistFullPeriodToFirestore(userProfile.uid, updatedOrCreatedPeriod).finally(() =>
+          setPersistSyncTick((t) => t + 1)
+        );
       }
     }
 
@@ -791,17 +814,13 @@ export default function App() {
       setActivePeriodId(targetId);
       return;
     }
-    const latest = [...periods].sort((a, b) =>
+    const populatedPeriods = periods.filter((p) => p.employees.length > 0);
+    const latest = [...(populatedPeriods.length > 0 ? populatedPeriods : periods)].sort((a, b) =>
       a.tahun !== b.tahun ? b.tahun - a.tahun : b.bulan - a.bulan
     )[0];
     const targetLabel = `${MONTH_NAMES[bulan - 1]} ${tahun}`;
     const calendar = getMonthCalendar(bulan, tahun);
-    const nextEmployees: EmployeeRecord[] = latest.employees.map((e) => ({
-      ...e,
-      id: `${targetId}-${e.no}-${e.kategori.toLowerCase()}`,
-      penalties: { ...EMPTY_PENALTIES },
-      skp: 'BAIK',
-    }));
+    const nextEmployees = cloneEmployeesForNewPeriod(latest.employees, targetId);
     const nextLogs: Record<string, Record<number, DailyAttendanceCell>> = {};
     for (const emp of nextEmployees) {
       nextLogs[emp.id] = generateSampleMonthlyLogsFromPenalties(emp.penalties, calendar);
@@ -828,7 +847,9 @@ export default function App() {
     );
     setActivePeriodId(targetId);
     if (userProfile && sessionMode === 'firebase') {
-      void persistFullPeriodToFirestore(userProfile.uid, newPeriod);
+      void persistFullPeriodToFirestore(userProfile.uid, newPeriod).finally(() =>
+        setPersistSyncTick((t) => t + 1)
+      );
     }
   };
 

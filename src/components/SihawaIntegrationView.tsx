@@ -79,6 +79,12 @@ function getPreviousWeekdayIso(dateIso: string): string {
   return base.toISOString().slice(0, 10);
 }
 
+function getDefaultWorkdayWitaIso(): string {
+  const today = getWitaTodayIso();
+  const day = new Date(`${today}T12:00:00Z`).getUTCDay();
+  return day === 0 || day === 6 ? getPreviousWeekdayIso(today) : today;
+}
+
 export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
   period,
   onNavigate,
@@ -103,7 +109,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
 
   const [syncCategory, setSyncCategory] = useState<'ALL' | 'PNS' | 'PPPK'>('ALL');
   const [syncMode, setSyncMode] = useState<SihawaSyncMode>('AUTO');
-  const [syncDate, setSyncDate] = useState<string>(() => getWitaTodayIso());
+  const [syncDate, setSyncDate] = useState<string>(() => getDefaultWorkdayWitaIso());
   const [syncLoading, setSyncLoading] = useState<boolean>(false);
   const [syncResult, setSyncResult] = useState<SihawaDailySyncResult | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -1087,7 +1093,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
 
                     <details className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
                       <summary className="cursor-pointer font-semibold text-slate-800">
-                        Rincian Pemeriksaan Endpoint SIHAWA ({syncResult.diagnostics.length} endpoint)
+                        Rincian Pemeriksaan Endpoint &amp; Struktur DOM SIHAWA ({syncResult.diagnostics.length} endpoint)
                       </summary>
                       <div className="mt-2.5 space-y-2">
                         {syncResult.availablePaths.length > 0 && (
@@ -1106,34 +1112,53 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                                 <th className="py-1.5 pr-3">HTTP</th>
                                 <th className="py-1.5 pr-3">Baris</th>
                                 <th className="py-1.5 pr-3">Judul Halaman</th>
-                                <th className="py-1.5 pr-3">Tabel / Kolom / Form</th>
+                                <th className="py-1.5 pr-3">Struktur DOM &amp; Selector hx-select</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200/70">
                               {syncResult.diagnostics.map((d, idx) => (
                                 <tr key={`${d.path}-${idx}`}>
-                                  <td className="py-1.5 pr-3 font-mono text-slate-800">
+                                  <td className="py-1.5 pr-3 font-mono text-slate-800 align-top">
                                     {d.path}
                                     {d.finalPath !== d.path ? ` -> ${d.finalPath}` : ''}
                                   </td>
-                                  <td className="py-1.5 pr-3 font-mono">{d.statusCode}</td>
-                                  <td className="py-1.5 pr-3 font-mono font-semibold text-slate-800">
+                                  <td className="py-1.5 pr-3 font-mono align-top">{d.statusCode}</td>
+                                  <td className="py-1.5 pr-3 font-mono font-semibold text-slate-800 align-top">
                                     {d.rowCount}
                                   </td>
-                                  <td className="py-1.5 pr-3 text-slate-600">
+                                  <td className="py-1.5 pr-3 text-slate-600 align-top">
                                     {d.pageTitle || '-'}
                                   </td>
-                                  <td className="py-1.5 pr-3 font-mono text-slate-600">
-                                    {d.tableCount} tabel
-                                    {d.headersSample.length > 0
-                                      ? ` (${d.headersSample.join(', ')})`
-                                      : ''}
-                                    {d.detectedAjaxUrls.length > 0
-                                      ? ` · AJAX: ${d.detectedAjaxUrls.join(', ')}`
-                                      : ''}
-                                    {d.formFields && d.formFields.length > 0
-                                      ? ` · Form: ${d.formFields.join(', ')}`
-                                      : ''}
+                                  <td className="py-1.5 pr-3 font-mono text-slate-600 align-top space-y-1">
+                                    <div>
+                                      {d.tableCount} tabel
+                                      {d.headersSample.length > 0
+                                        ? ` (${d.headersSample.join(', ')})`
+                                        : ''}
+                                      {d.detectedAjaxUrls.length > 0
+                                        ? ` · AJAX: ${d.detectedAjaxUrls.join(', ')}`
+                                        : ''}
+                                      {d.formFields && d.formFields.length > 0
+                                        ? ` · Form: ${d.formFields.join(', ')}`
+                                        : ''}
+                                    </div>
+                                    {d.domStructure && (
+                                      <div className="text-[10px] text-slate-700">
+                                        hx-select:{' '}
+                                        <span className="font-semibold">
+                                          {d.domStructure.activeHxSelect}
+                                        </span>{' '}
+                                        (
+                                        {d.domStructure.hxSelectMatchedInDom
+                                          ? `cocok <${d.domStructure.hxSelectElementTag || 'div'}>`
+                                          : 'TIDAK COCOK — layout berubah'}
+                                        )
+                                        {d.domStructure.tables.length > 0 &&
+                                          ` · tbody: ${d.domStructure.tables
+                                            .map((t) => `${t.id}[${t.rawTrCount} tr]`)
+                                            .join(', ')}`}
+                                      </div>
+                                    )}
                                   </td>
                                 </tr>
                               ))}
@@ -1144,10 +1169,19 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                     </details>
                   </>
                 ) : (
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-xs text-slate-700">
-                    <p className="font-semibold text-slate-900">
-                      Ringkasan Pemeriksaan Endpoint SIHAWA
-                    </p>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs text-slate-700">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-slate-900">
+                        Ringkasan Pemeriksaan Endpoint &amp; Deteksi Struktur DOM SIHAWA
+                      </p>
+                      {data?.domStructure && (
+                        <span className="text-[11px] font-mono text-slate-600">
+                          Dashboard hx-select: {data.domStructure.activeHxSelect} (
+                          {data.domStructure.hxSelectMatchedInDom ? 'Cocok' : 'Tidak Cocok'}) ·{' '}
+                          {data.domStructure.tables.length} tabel
+                        </span>
+                      )}
+                    </div>
                     {syncResult.availablePaths.length > 0 && (
                       <p className="text-slate-600">
                         Menu tersedia untuk akun ini:{' '}
@@ -1164,7 +1198,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                             <th className="py-1.5 pr-3">HTTP</th>
                             <th className="py-1.5 pr-3">Baris</th>
                             <th className="py-1.5 pr-3">Judul Halaman</th>
-                            <th className="py-1.5 pr-3">Tabel / Kolom / Cuplikan Respons</th>
+                            <th className="py-1.5 pr-3">Diagnosis 0 Baris, Selector hx-select &amp; Struktur DOM</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-200/70">
@@ -1179,7 +1213,12 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                               <td className="py-1.5 pr-3 text-slate-600 align-top">
                                 {d.pageTitle || '-'}
                               </td>
-                              <td className="py-1.5 pr-3 text-slate-600 align-top space-y-1">
+                              <td className="py-1.5 pr-3 text-slate-600 align-top space-y-1.5">
+                                {d.zeroRowReason && (
+                                  <p className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                                    Penyebab 0 baris: {d.zeroRowReason}
+                                  </p>
+                                )}
                                 <div className="font-mono">
                                   {d.tableCount} tabel
                                   {d.headersSample.length > 0
@@ -1192,6 +1231,48 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                                     ? ` · Form: ${d.formFields.join(', ')}`
                                     : ''}
                                 </div>
+                                {d.domStructure && (
+                                  <div className="text-[10px] font-mono bg-white border border-slate-200 rounded px-2 py-1.5 space-y-1 text-slate-700">
+                                    <div>
+                                      hx-select:{' '}
+                                      <span className="font-semibold text-slate-900">
+                                        {d.domStructure.activeHxSelect}
+                                      </span>{' '}
+                                      {d.domStructure.hxSelectMatchedInDom ? (
+                                        <span className="text-emerald-700 font-semibold">
+                                          [Cocok di DOM &lt;{d.domStructure.hxSelectElementTag || 'div'}&gt;]
+                                        </span>
+                                      ) : (
+                                        <span className="text-rose-700 font-semibold">
+                                          [Tidak ditemukan — layout berubah]
+                                        </span>
+                                      )}
+                                      {d.domStructure.hxTargetSelectors.length > 0 &&
+                                        ` · hx-target: ${d.domStructure.hxTargetSelectors.join(', ')}`}
+                                      {d.domStructure.hxSwapDirectives.length > 0 &&
+                                        ` · hx-swap: ${d.domStructure.hxSwapDirectives.join(', ')}`}
+                                    </div>
+                                    {d.domStructure.containerIds.length > 0 && (
+                                      <div>
+                                        Kontainer DOM: {d.domStructure.containerIds.join(', ')}
+                                      </div>
+                                    )}
+                                    {d.domStructure.tables.map((t, tIdx) => (
+                                      <div key={`${t.id}-${tIdx}`}>
+                                        Tabel #{tIdx + 1}: id={t.id} · tbody {t.rawTrCount} &lt;tr&gt;
+                                        {t.emptyStateText ? ` · pesan: "${t.emptyStateText}"` : ''}
+                                        {t.sampleFirstRowCells && t.sampleFirstRowCells.length > 0
+                                          ? ` · sel[0]: ${t.sampleFirstRowCells.join(' | ')}`
+                                          : ''}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {d.ajaxPreview && (
+                                  <p className="text-[10px] font-mono text-sky-900 bg-sky-50 border border-sky-200 rounded px-2 py-1 break-words">
+                                    {d.ajaxPreview}
+                                  </p>
+                                )}
                                 {d.bodySnippet && (
                                   <p className="text-[10px] text-slate-500 bg-white/80 border border-slate-200 rounded px-2 py-1 break-words">
                                     {d.bodySnippet}

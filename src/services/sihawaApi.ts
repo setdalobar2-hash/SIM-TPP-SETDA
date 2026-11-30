@@ -41,6 +41,27 @@ async function parseSafeJsonResponse<T>(res: Response): Promise<T> {
   return parsed as T;
 }
 
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  timeoutMs = 24_000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error(
+        'Permintaan ke layanan SIHAWA melebihi batas waktu. Coba pilih Sumber Data spesifik (mis. Riwayat Bulan Ini atau Presensi Harian Unit).'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchSihawaDashboardApi(
   division: string,
   tpp: '' | '0' | '1',
@@ -48,16 +69,20 @@ export async function fetchSihawaDashboardApi(
 ): Promise<SihawaDashboardPayload> {
   const qs = new URLSearchParams({ division, tpp });
   if (forceRefresh) qs.set('refresh', '1');
-  const res = await fetch(`/api/sihawa/dashboard?${qs.toString()}`, {
-    headers: { Accept: 'application/json' },
-  });
+  const res = await fetchWithTimeout(
+    `/api/sihawa/dashboard?${qs.toString()}`,
+    { headers: { Accept: 'application/json' } },
+    20_000
+  );
   return parseSafeJsonResponse<SihawaDashboardPayload>(res);
 }
 
 export async function fetchSihawaChallengeApi(): Promise<SihawaOperatorChallenge> {
-  const res = await fetch('/api/sihawa/operator/challenge', {
-    headers: { Accept: 'application/json' },
-  });
+  const res = await fetchWithTimeout(
+    '/api/sihawa/operator/challenge',
+    { headers: { Accept: 'application/json' } },
+    20_000
+  );
   return parseSafeJsonResponse<SihawaOperatorChallenge>(res);
 }
 
@@ -67,15 +92,19 @@ export async function loginSihawaOperatorApi(payload: {
   password: string;
   captchaText: string;
 }): Promise<SihawaOperatorSessionInfo> {
-  const res = await fetch('/api/sihawa/operator/login', {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'SIP-TPP-Client',
+  const res = await fetchWithTimeout(
+    '/api/sihawa/operator/login',
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SIP-TPP-Client',
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+    22_000
+  );
   return parseSafeJsonResponse<SihawaOperatorSessionInfo>(res);
 }
 
@@ -85,15 +114,19 @@ export async function fetchSihawaDailyApi(payload: {
   dateIso: string;
   syncMode?: SihawaSyncMode;
 }): Promise<SihawaDailySyncResult> {
-  const res = await fetch('/api/sihawa/operator/fetch-daily', {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'SIP-TPP-Client',
+  const res = await fetchWithTimeout(
+    '/api/sihawa/operator/fetch-daily',
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SIP-TPP-Client',
+      },
+      body: JSON.stringify(payload),
     },
-    body: JSON.stringify(payload),
-  });
+    28_000
+  );
   return parseSafeJsonResponse<SihawaDailySyncResult>(res);
 }
 

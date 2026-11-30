@@ -57,6 +57,31 @@ export interface SihawaRoleSummaryRow {
   persentase: number;
 }
 
+export interface SihawaDomTableInfo {
+  id: string;
+  className: string;
+  hasThead: boolean;
+  hasTbody: boolean;
+  rawTrCount: number;
+  headers: string[];
+  emptyStateText?: string;
+  sampleFirstRowCells?: string[];
+}
+
+export interface SihawaDomStructureLog {
+  hxSelectSelectors: string[];
+  hxTargetSelectors: string[];
+  hxSwapDirectives: string[];
+  hxIncludeSelectors: string[];
+  activeHxSelect: string;
+  hxSelectMatchedInDom: boolean;
+  hxSelectElementTag?: string;
+  containerIds: string[];
+  tables: SihawaDomTableInfo[];
+  hasDataTablePlugin: boolean;
+  hasHtmxScript: boolean;
+}
+
 export interface SihawaDashboardPayload {
   sourceUrl: string;
   fetchedAt: string;
@@ -76,6 +101,7 @@ export interface SihawaDashboardPayload {
   unitAttendance: SihawaUnitAttendanceRow[];
   earliestToday: SihawaEarliestEmployee[];
   roleSummary: SihawaRoleSummaryRow[];
+  domStructure?: SihawaDomStructureLog;
 }
 
 export interface SihawaOperatorChallenge {
@@ -121,6 +147,9 @@ export interface SihawaEndpointDiagnostic {
   detectedAjaxUrls: string[];
   formFields?: string[];
   bodySnippet?: string;
+  ajaxPreview?: string;
+  zeroRowReason?: string;
+  domStructure?: SihawaDomStructureLog;
 }
 
 export interface SihawaDailySyncResult {

@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -92,15 +93,30 @@ function sanitizePenalties(pen: EmployeeRecord['penalties']): EmployeeRecord['pe
   };
 }
 
+const ALLOWED_SKP = new Set([
+  'SANGAT BAIK',
+  'BAIK',
+  'BUTUH PERBAIKAN',
+  'KURANG',
+  'SANGAT KURANG',
+  'BELUM DINILAI',
+]);
+
+function sanitizeSkp(val: unknown): EmployeeRecord['skp'] {
+  const str = String(val || 'BAIK').trim().toUpperCase();
+  return (ALLOWED_SKP.has(str) ? str : 'BAIK') as EmployeeRecord['skp'];
+}
+
 function sanitizeEmployeeFields(
   ownerId: string,
   periodId: string,
-  emp: EmployeeRecord
+  emp: EmployeeRecord,
+  forcedId?: string
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     ownerId,
     periodId,
-    id: safeId(emp.id, 'emp'),
+    id: forcedId || safeId(emp.id, 'emp'),
     no: Math.max(1, Math.min(5000, Math.round(Number(emp.no) || 1))),
     nama: String(emp.nama || 'Pegawai').trim().slice(0, 160) || 'Pegawai',
     nip: String(emp.nip || '').trim().slice(0, 40),
@@ -110,7 +126,7 @@ function sanitizeEmployeeFields(
     jabatan: String(emp.jabatan || 'Staf').trim().slice(0, 200) || 'Staf',
     kelasJabatan: Math.max(1, Math.min(17, Math.round(Number(emp.kelasJabatan) || 5))),
     tppDasar: Math.max(0, Math.min(200_000_000, Number(emp.tppDasar) || 0)),
-    skp: emp.skp || 'BAIK',
+    skp: sanitizeSkp(emp.skp),
     penalties: sanitizePenalties(emp.penalties),
     tptgr: Math.max(0, Math.min(200_000_000, Number(emp.tptgr) || 0)),
   };
@@ -123,7 +139,7 @@ function sanitizeEmployeeFields(
       jabatanPlt: String(emp.plt.jabatanPlt || '').slice(0, 200),
       kelasPlt: Math.max(1, Math.min(17, Math.round(Number(emp.plt.kelasPlt) || 1))),
       tppPltDasar: Math.max(0, Math.min(200_000_000, Number(emp.plt.tppPltDasar) || 0)),
-      skpPlt: emp.plt.skpPlt || 'BAIK',
+      skpPlt: sanitizeSkp(emp.plt.skpPlt),
       potPltPersen: Math.max(0, Math.min(100, Number(emp.plt.potPltPersen) || 0)),
     };
   }
@@ -311,66 +327,158 @@ export async function ensureWorkspaceInitialized(
   }
 }
 
-export async function persistFullPeriodToFirestore(
-  uid: string,
-  period: PeriodReport
-): Promise<void> {
-  const periodPath = `users/${uid}/periods/${period.id}`;
-  try {
-    // Write parent period first so Master Gate get()/getAfter() sees it cleanly across all chunks
-    await setDoc(doc(db, 'users', uid, 'periods', period.id), {
-      ownerId: uid,
-      id: safeId(period.id, 'period'),
-      bulan: Math.max(1, Math.min(12, Math.round(period.bulan))),
-      tahun: Math.max(2020, Math.min(2100, Math.round(period.tahun))),
-      label: String(period.label || '').slice(0, 60),
-      signatories: sanitizeSignatories(period.signatories),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+const inFlightPeriodPersists = new Map<string, Promise<void>>();
 
-    type OpItem = { type: 'emp'; emp: EmployeeRecord } | { type: 'log'; empId: string; days: Record<number, DailyAttendanceCell> };
-    const ops: OpItem[] = [];
-    for (const emp of period.employees) {
-      ops.push({ type: 'emp', emp });
-      const logs = period.dailyLogs?.[emp.id];
-      if (logs && Object.keys(logs).length > 0) {
-        ops.push({ type: 'log', empId: emp.id, days: logs });
-      }
+export function isPeriodPersisting(uid: string, periodId: string): boolean {
+  const pid = safeId(periodId, 'period');
+  return inFlightPeriodPersists.has(`${uid}:${pid}`);
+}
+
+async function executePersistFullPeriod(uid: string, period: PeriodReport): Promise<void> {
+  const pid = safeId(period.id, 'period');
+  const periodPath = `users/${uid}/periods/${pid}`;
+  const periodRef = doc(db, 'users', uid, 'periods', pid);
+  const cleanSignatories = sanitizeSignatories(period.signatories);
+  const cleanLabel = String(period.label || pid).trim().slice(0, 60) || pid;
+
+  let periodAlreadyExists = false;
+  try {
+    const existingPeriodSnap = await getDoc(periodRef);
+    periodAlreadyExists = existingPeriodSnap.exists();
+    if (!periodAlreadyExists) {
+      await setDoc(periodRef, {
+        ownerId: uid,
+        id: pid,
+        bulan: Math.max(1, Math.min(12, Math.round(period.bulan))),
+        tahun: Math.max(2020, Math.min(2100, Math.round(period.tahun))),
+        label: cleanLabel,
+        signatories: cleanSignatories,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await getDocFromServer(periodRef);
+    } else {
+      await updateDoc(periodRef, {
+        label: cleanLabel,
+        signatories: cleanSignatories,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, periodPath);
+  }
+
+  const empColPath = `users/${uid}/periods/${pid}/employees`;
+  const logColPath = `users/${uid}/periods/${pid}/dailyLogs`;
+  const existingEmpIds = new Set<string>();
+  const existingLogIds = new Set<string>();
+
+  if (periodAlreadyExists) {
+    try {
+      const existingEmpSnap = await getDocs(
+        query(collection(db, 'users', uid, 'periods', pid, 'employees'), where('ownerId', '==', uid))
+      );
+      for (const d of existingEmpSnap.docs) existingEmpIds.add(d.id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, empColPath);
     }
 
-    const CHUNK_SIZE = 8;
-    const batches: Array<ReturnType<typeof writeBatch>> = [];
-    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    try {
+      const existingLogSnap = await getDocs(
+        query(collection(db, 'users', uid, 'periods', pid, 'dailyLogs'), where('ownerId', '==', uid))
+      );
+      for (const d of existingLogSnap.docs) existingLogIds.add(d.id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, logColPath);
+    }
+  }
+
+  // Deduplicate employees & daily logs by sanitized doc ID so no doc ref is written twice
+  const uniqueEmployees = new Map<string, EmployeeRecord>();
+  const uniqueLogs = new Map<string, Record<number, DailyAttendanceCell>>();
+  for (const emp of period.employees) {
+    const eid = safeId(emp.id, 'emp');
+    if (!uniqueEmployees.has(eid)) {
+      uniqueEmployees.set(eid, emp);
+    }
+    const logs = period.dailyLogs?.[emp.id];
+    if (logs && Object.keys(logs).length > 0 && !uniqueLogs.has(eid)) {
+      uniqueLogs.set(eid, logs);
+    }
+  }
+
+  const CHUNK_SIZE = 10;
+
+  // 1. Persist employees sequentially in small batches
+  const empEntries = Array.from(uniqueEmployees.entries());
+  try {
+    for (let i = 0; i < empEntries.length; i += CHUNK_SIZE) {
       const batch = writeBatch(db);
-      const chunk = ops.slice(i, i + CHUNK_SIZE);
-      for (const op of chunk) {
-        if (op.type === 'emp') {
-          const eid = safeId(op.emp.id, 'emp');
-          batch.set(doc(db, 'users', uid, 'periods', period.id, 'employees', eid), {
-            ...sanitizeEmployeeFields(uid, period.id, op.emp),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+      for (const [eid, emp] of empEntries.slice(i, i + CHUNK_SIZE)) {
+        const empRef = doc(db, 'users', uid, 'periods', pid, 'employees', eid);
+        const fields = sanitizeEmployeeFields(uid, pid, emp, eid);
+        if (existingEmpIds.has(eid)) {
+          const { ownerId: _o, periodId: _p, id: _i, ...mutable } = fields;
+          batch.update(empRef, { ...mutable, updatedAt: serverTimestamp() });
         } else {
-          const eid = safeId(op.empId, 'emp');
-          batch.set(doc(db, 'users', uid, 'periods', period.id, 'dailyLogs', eid), {
-            ownerId: uid,
-            periodId: period.id,
-            employeeId: eid,
-            days: sanitizeDailyDaysMap(op.days),
+          batch.set(empRef, {
+            ...fields,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
       }
-      batches.push(batch);
-    }
-    for (let i = 0; i < batches.length; i += 6) {
-      await Promise.all(batches.slice(i, i + 6).map((b) => b.commit()));
+      await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, periodPath);
+    handleFirestoreError(err, OperationType.WRITE, empColPath);
+  }
+
+  // 2. Persist dailyLogs sequentially in small batches
+  const logEntries = Array.from(uniqueLogs.entries());
+  try {
+    for (let i = 0; i < logEntries.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const [eid, daysMap] of logEntries.slice(i, i + CHUNK_SIZE)) {
+        const logRef = doc(db, 'users', uid, 'periods', pid, 'dailyLogs', eid);
+        const days = sanitizeDailyDaysMap(daysMap);
+        if (existingLogIds.has(eid)) {
+          batch.update(logRef, { days, updatedAt: serverTimestamp() });
+        } else {
+          batch.set(logRef, {
+            ownerId: uid,
+            periodId: pid,
+            employeeId: eid,
+            days,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, logColPath);
+  }
+}
+
+export async function persistFullPeriodToFirestore(
+  uid: string,
+  period: PeriodReport
+): Promise<void> {
+  const pid = safeId(period.id, 'period');
+  const lockKey = `${uid}:${pid}`;
+  const prev = inFlightPeriodPersists.get(lockKey);
+  const run = (prev ? prev.catch(() => {}) : Promise.resolve()).then(() =>
+    executePersistFullPeriod(uid, period)
+  );
+  inFlightPeriodPersists.set(lockKey, run);
+  try {
+    await run;
+  } finally {
+    if (inFlightPeriodPersists.get(lockKey) === run) {
+      inFlightPeriodPersists.delete(lockKey);
+    }
   }
 }
 
@@ -378,9 +486,16 @@ export async function ensurePeriodInFirestore(
   uid: string,
   period: PeriodReport
 ): Promise<void> {
-  const path = `users/${uid}/periods/${period.id}`;
+  const pid = safeId(period.id, 'period');
+  const lockKey = `${uid}:${pid}`;
+  const pending = inFlightPeriodPersists.get(lockKey);
+  if (pending) {
+    await pending;
+    return;
+  }
+  const path = `users/${uid}/periods/${pid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', uid, 'periods', period.id));
+    const snap = await getDoc(doc(db, 'users', uid, 'periods', pid));
     if (!snap.exists()) {
       await persistFullPeriodToFirestore(uid, period);
     }
@@ -396,13 +511,14 @@ export async function upsertEmployeeDoc(
   dailyDays?: Record<number, DailyAttendanceCell>
 ): Promise<void> {
   await ensurePeriodInFirestore(uid, period);
+  const pid = safeId(period.id, 'period');
   const eid = safeId(emp.id, 'emp');
-  const empPath = `users/${uid}/periods/${period.id}/employees/${eid}`;
-  const empRef = doc(db, 'users', uid, 'periods', period.id, 'employees', eid);
+  const empPath = `users/${uid}/periods/${pid}/employees/${eid}`;
+  const empRef = doc(db, 'users', uid, 'periods', pid, 'employees', eid);
 
   try {
     const snap = await getDoc(empRef);
-    const fields = sanitizeEmployeeFields(uid, period.id, emp);
+    const fields = sanitizeEmployeeFields(uid, pid, emp, eid);
     if (!snap.exists()) {
       await setDoc(empRef, {
         ...fields,
@@ -430,14 +546,15 @@ export async function deleteEmployeeDoc(
   periodId: string,
   employeeId: string
 ): Promise<void> {
+  const pid = safeId(periodId, 'period');
   const eid = safeId(employeeId, 'emp');
-  const empPath = `users/${uid}/periods/${periodId}/employees/${eid}`;
+  const empPath = `users/${uid}/periods/${pid}/employees/${eid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', uid, 'periods', periodId, 'employees', eid));
+    const snap = await getDoc(doc(db, 'users', uid, 'periods', pid, 'employees', eid));
     if (snap.exists()) {
-      await deleteDoc(doc(db, 'users', uid, 'periods', periodId, 'employees', eid));
+      await deleteDoc(doc(db, 'users', uid, 'periods', pid, 'employees', eid));
     }
-    const logRef = doc(db, 'users', uid, 'periods', periodId, 'dailyLogs', eid);
+    const logRef = doc(db, 'users', uid, 'periods', pid, 'dailyLogs', eid);
     const logSnap = await getDoc(logRef);
     if (logSnap.exists()) {
       await deleteDoc(logRef);
@@ -454,9 +571,10 @@ export async function upsertDailyLogDoc(
   daysMap: Record<number, DailyAttendanceCell>
 ): Promise<void> {
   await ensurePeriodInFirestore(uid, period);
+  const pid = safeId(period.id, 'period');
   const eid = safeId(employeeId, 'emp');
-  const logPath = `users/${uid}/periods/${period.id}/dailyLogs/${eid}`;
-  const logRef = doc(db, 'users', uid, 'periods', period.id, 'dailyLogs', eid);
+  const logPath = `users/${uid}/periods/${pid}/dailyLogs/${eid}`;
+  const logRef = doc(db, 'users', uid, 'periods', pid, 'dailyLogs', eid);
 
   try {
     const snap = await getDoc(logRef);
@@ -464,7 +582,7 @@ export async function upsertDailyLogDoc(
     if (!snap.exists()) {
       await setDoc(logRef, {
         ownerId: uid,
-        periodId: period.id,
+        periodId: pid,
         employeeId: eid,
         days,
         createdAt: serverTimestamp(),
@@ -488,82 +606,94 @@ export async function batchUpdatePeriodEmployeesAndLogs(
   logsToWrite?: Array<{ employeeId: string; days: Record<number, DailyAttendanceCell> }>
 ): Promise<void> {
   await ensurePeriodInFirestore(uid, period);
-  const path = `users/${uid}/periods/${period.id}/employees`;
+  const pid = safeId(period.id, 'period');
+  const empColPath = `users/${uid}/periods/${pid}/employees`;
+  const logColPath = `users/${uid}/periods/${pid}/dailyLogs`;
 
-  try {
-    const existingEmpSnap = await getDocs(
-      query(
-        collection(db, 'users', uid, 'periods', period.id, 'employees'),
-        where('ownerId', '==', uid)
-      )
-    );
-    const existingEmpIds = new Set(existingEmpSnap.docs.map((d) => d.id));
-
-    const existingLogSnap = logsToWrite
-      ? await getDocs(
-          query(
-            collection(db, 'users', uid, 'periods', period.id, 'dailyLogs'),
-            where('ownerId', '==', uid)
-          )
-        )
-      : null;
-    const existingLogIds = new Set(existingLogSnap?.docs.map((d) => d.id) || []);
-
-    type BatchOp =
-      | { kind: 'emp'; emp: EmployeeRecord }
-      | { kind: 'log'; employeeId: string; days: Record<number, DailyAttendanceCell> };
-
-    const allOps: BatchOp[] = employeesToWrite.map((emp) => ({ kind: 'emp', emp }));
-    if (logsToWrite) {
-      for (const l of logsToWrite) {
-        allOps.push({ kind: 'log', employeeId: l.employeeId, days: l.days });
-      }
+  const existingEmpIds = new Set<string>();
+  if (employeesToWrite.length > 0) {
+    try {
+      const existingEmpSnap = await getDocs(
+        query(collection(db, 'users', uid, 'periods', pid, 'employees'), where('ownerId', '==', uid))
+      );
+      for (const d of existingEmpSnap.docs) existingEmpIds.add(d.id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, empColPath);
     }
+  }
 
-    const CHUNK = 8;
-    const batches: Array<ReturnType<typeof writeBatch>> = [];
-    for (let i = 0; i < allOps.length; i += CHUNK) {
+  const existingLogIds = new Set<string>();
+  if (logsToWrite && logsToWrite.length > 0) {
+    try {
+      const existingLogSnap = await getDocs(
+        query(collection(db, 'users', uid, 'periods', pid, 'dailyLogs'), where('ownerId', '==', uid))
+      );
+      for (const d of existingLogSnap.docs) existingLogIds.add(d.id);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, logColPath);
+    }
+  }
+
+  const uniqueEmpMap = new Map<string, EmployeeRecord>();
+  for (const emp of employeesToWrite) {
+    uniqueEmpMap.set(safeId(emp.id, 'emp'), emp);
+  }
+  const uniqueLogMap = new Map<string, Record<number, DailyAttendanceCell>>();
+  if (logsToWrite) {
+    for (const l of logsToWrite) {
+      uniqueLogMap.set(safeId(l.employeeId, 'emp'), l.days);
+    }
+  }
+
+  const CHUNK = 10;
+  const empEntries = Array.from(uniqueEmpMap.entries());
+  try {
+    for (let i = 0; i < empEntries.length; i += CHUNK) {
       const batch = writeBatch(db);
-      for (const item of allOps.slice(i, i + CHUNK)) {
-        if (item.kind === 'emp') {
-          const eid = safeId(item.emp.id, 'emp');
-          const ref = doc(db, 'users', uid, 'periods', period.id, 'employees', eid);
-          const fields = sanitizeEmployeeFields(uid, period.id, item.emp);
-          if (existingEmpIds.has(eid)) {
-            const { ownerId: _o, periodId: _p, id: _i, ...mutable } = fields;
-            batch.update(ref, { ...mutable, updatedAt: serverTimestamp() });
-          } else {
-            batch.set(ref, {
-              ...fields,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
+      for (const [eid, emp] of empEntries.slice(i, i + CHUNK)) {
+        const ref = doc(db, 'users', uid, 'periods', pid, 'employees', eid);
+        const fields = sanitizeEmployeeFields(uid, pid, emp, eid);
+        if (existingEmpIds.has(eid)) {
+          const { ownerId: _o, periodId: _p, id: _i, ...mutable } = fields;
+          batch.update(ref, { ...mutable, updatedAt: serverTimestamp() });
         } else {
-          const eid = safeId(item.employeeId, 'emp');
-          const ref = doc(db, 'users', uid, 'periods', period.id, 'dailyLogs', eid);
-          const days = sanitizeDailyDaysMap(item.days);
-          if (existingLogIds.has(eid)) {
-            batch.update(ref, { days, updatedAt: serverTimestamp() });
-          } else {
-            batch.set(ref, {
-              ownerId: uid,
-              periodId: period.id,
-              employeeId: eid,
-              days,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
+          batch.set(ref, {
+            ...fields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
       }
-      batches.push(batch);
-    }
-    for (let i = 0; i < batches.length; i += 6) {
-      await Promise.all(batches.slice(i, i + 6).map((b) => b.commit()));
+      await batch.commit();
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    handleFirestoreError(err, OperationType.WRITE, empColPath);
+  }
+
+  const logEntries = Array.from(uniqueLogMap.entries());
+  try {
+    for (let i = 0; i < logEntries.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const [eid, daysMap] of logEntries.slice(i, i + CHUNK)) {
+        const ref = doc(db, 'users', uid, 'periods', pid, 'dailyLogs', eid);
+        const days = sanitizeDailyDaysMap(daysMap);
+        if (existingLogIds.has(eid)) {
+          batch.update(ref, { days, updatedAt: serverTimestamp() });
+        } else {
+          batch.set(ref, {
+            ownerId: uid,
+            periodId: pid,
+            employeeId: eid,
+            days,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, logColPath);
   }
 }
 
@@ -573,9 +703,10 @@ export async function updatePeriodSignatoriesDoc(
   signatories: SignatoryConfig
 ): Promise<void> {
   await ensurePeriodInFirestore(uid, period);
-  const path = `users/${uid}/periods/${period.id}`;
+  const pid = safeId(period.id, 'period');
+  const path = `users/${uid}/periods/${pid}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'periods', period.id), {
+    await updateDoc(doc(db, 'users', uid, 'periods', pid), {
       signatories: sanitizeSignatories(signatories),
       updatedAt: serverTimestamp(),
     });
