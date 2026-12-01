@@ -203,7 +203,7 @@ service cloud.firestore {
         && data.skp is string && data.skp in ['SANGAT BAIK', 'BAIK', 'BUTUH PERBAIKAN', 'KURANG', 'SANGAT KURANG', 'BELUM DINILAI']
         && isValidPenalties(data.penalties)
         && data.tptgr is number && data.tptgr >= 0 && data.tptgr <= 200000000
-        && (!('pph21TarifOverride' in data) || (data.pph21TarifOverride is number && data.pph21TarifOverride >= 0 && data.pph21TarifOverride <= 1))
+        && (!('pph21TarifOverride' in data) || (data.pph21TarifOverride is number && data.pph21TarifOverride >= 0 && data.pph21TarifOverride <= 100))
         && (!('plt' in data) || data.plt == null || isValidPlt(data.plt))
         && (!('isJftMudaNonPenyetaraan' in data) || data.isJftMudaNonPenyetaraan is bool)
         && (!('isJftMadya' in data) || data.isJftMadya is bool)

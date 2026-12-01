@@ -498,7 +498,11 @@ export default function App() {
 
     if (userProfile && sessionMode === 'firebase') {
       void deleteEmployeeDoc(userProfile.uid, activePeriod.id, id).then(() =>
-        batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, renumbered)
+        batchUpdatePeriodEmployeesAndLogs(
+          userProfile.uid,
+          { ...activePeriod, employees: renumbered },
+          renumbered
+        )
       );
     }
 

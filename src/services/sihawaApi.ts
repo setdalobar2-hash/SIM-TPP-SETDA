@@ -125,7 +125,29 @@ export async function fetchSihawaDailyApi(payload: {
       },
       body: JSON.stringify(payload),
     },
-    28_000
+    35_000
+  );
+  return parseSafeJsonResponse<SihawaDailySyncResult>(res);
+}
+
+export async function fetchSihawaMonthlyApi(payload: {
+  sessionId: string;
+  category: 'ALL' | 'PNS' | 'PPPK';
+  month: number;
+  year: number;
+}): Promise<SihawaDailySyncResult> {
+  const res = await fetchWithTimeout(
+    '/api/sihawa/operator/fetch-monthly',
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SIP-TPP-Client',
+      },
+      body: JSON.stringify(payload),
+    },
+    65_000
   );
   return parseSafeJsonResponse<SihawaDailySyncResult>(res);
 }

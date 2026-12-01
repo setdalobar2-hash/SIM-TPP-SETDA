@@ -7,6 +7,7 @@ import {
   createSihawaOperatorChallenge,
   fetchSihawaDashboard,
   fetchSihawaOperatorDailyPresence,
+  fetchSihawaOperatorMonthlyPresence,
   loginSihawaOperator,
   logoutSihawaOperator,
   validateSihawaDashboardParams,
@@ -740,6 +741,7 @@ export function mountApiRoutes(app: Express): void {
         rawMode === 'REDUCE_PRESENCE' ||
         rawMode === 'HISTORY_CURRENT' ||
         rawMode === 'HISTORY_PREVIOUS' ||
+        rawMode === 'MONTHLY_FULL' ||
         rawMode === 'AUTO'
           ? rawMode
           : 'AUTO';
@@ -764,6 +766,47 @@ export function mountApiRoutes(app: Express): void {
       } catch (err) {
         const message =
           err instanceof Error ? err.message : 'Gagal mengambil daftar presensi harian SIHAWA.';
+        res.status(502).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sihawa/operator/fetch-monthly',
+    requireClientAjaxHeader,
+    async (req: Request, res: Response) => {
+      const sessionId =
+        typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const rawCat = req.body?.category;
+      const category: 'PNS' | 'PPPK' | 'ALL' =
+        rawCat === 'PNS' || rawCat === 'PPPK' || rawCat === 'ALL' ? rawCat : 'ALL';
+      const month = Number(req.body?.month);
+      const year = Number(req.body?.year);
+
+      if (!sessionId) {
+        res.status(400).json({ error: 'ID sesi Operator SIHAWA wajib disertakan.' });
+        return;
+      }
+      if (!Number.isInteger(month) || month < 1 || month > 12) {
+        res.status(400).json({ error: 'Parameter bulan harus berupa angka 1 sampai 12.' });
+        return;
+      }
+      if (!Number.isInteger(year) || year < 2020 || year > 2035) {
+        res.status(400).json({ error: 'Parameter tahun tidak valid (2020–2035).' });
+        return;
+      }
+
+      try {
+        const result = await fetchSihawaOperatorMonthlyPresence(
+          sessionId,
+          category,
+          month,
+          year
+        );
+        res.json(result);
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Gagal menarik presensi 1 bulan dari SIHAWA.';
         res.status(502).json({ error: message });
       }
     }

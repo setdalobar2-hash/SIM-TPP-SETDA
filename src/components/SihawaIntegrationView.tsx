@@ -23,6 +23,7 @@ import {
   Download,
   Users,
   Clock,
+  CalendarDays,
 } from 'lucide-react';
 import { ActiveTab, PeriodReport } from '../types/tpp';
 import type {
@@ -36,9 +37,25 @@ import {
   fetchSihawaChallengeApi,
   fetchSihawaDailyApi,
   fetchSihawaDashboardApi,
+  fetchSihawaMonthlyApi,
   loginSihawaOperatorApi,
   logoutSihawaOperatorApi,
 } from '../services/sihawaApi';
+
+const MONTH_NAMES = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+] as const;
 
 interface SihawaIntegrationViewProps {
   period: PeriodReport;
@@ -108,11 +125,21 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
   const [opSession, setOpSession] = useState<SihawaOperatorSessionInfo | null>(null);
 
   const [syncCategory, setSyncCategory] = useState<'ALL' | 'PNS' | 'PPPK'>('ALL');
+  const [syncScopeTab, setSyncScopeTab] = useState<'MONTHLY' | 'DAILY'>('MONTHLY');
   const [syncMode, setSyncMode] = useState<SihawaSyncMode>('AUTO');
   const [syncDate, setSyncDate] = useState<string>(() => getDefaultWorkdayWitaIso());
+  const [syncMonth, setSyncMonth] = useState<number>(() => period.bulan);
+  const [syncYear, setSyncYear] = useState<number>(() => period.tahun);
+  const [syncSearch, setSyncSearch] = useState<string>('');
+  const [previewLayout, setPreviewLayout] = useState<'SUMMARY' | 'DAILY_LOG'>('SUMMARY');
   const [syncLoading, setSyncLoading] = useState<boolean>(false);
   const [syncResult, setSyncResult] = useState<SihawaDailySyncResult | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSyncMonth(period.bulan);
+    setSyncYear(period.tahun);
+  }, [period.bulan, period.tahun]);
 
   const fetchDashboard = useCallback(
     async (divParam: string, tppParam: '' | '0' | '1', forceRefresh = false) => {
@@ -197,6 +224,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
     if (overrideDate && overrideDate !== syncDate) {
       setSyncDate(overrideDate);
     }
+    setSyncScopeTab('DAILY');
     setSyncLoading(true);
     setOpError(null);
     setSyncNotice(null);
@@ -211,6 +239,37 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
     } catch (err) {
       setOpError(
         err instanceof Error ? err.message : 'Gagal mengambil data presensi harian SIHAWA.'
+      );
+    } finally {
+      setSyncLoading(false);
+    }
+  };
+
+  const handleFetchMonthlyPresence = async (
+    overrideMonth?: number,
+    overrideYear?: number
+  ) => {
+    if (!opSession) return;
+    const targetMonth = overrideMonth ?? syncMonth;
+    const targetYear = overrideYear ?? syncYear;
+    if (overrideMonth !== undefined) setSyncMonth(overrideMonth);
+    if (overrideYear !== undefined) setSyncYear(overrideYear);
+    setSyncScopeTab('MONTHLY');
+    setSyncLoading(true);
+    setOpError(null);
+    setSyncNotice(null);
+    try {
+      const result = await fetchSihawaMonthlyApi({
+        sessionId: opSession.sessionId,
+        category: syncCategory,
+        month: targetMonth,
+        year: targetYear,
+      });
+      setSyncResult(result);
+      setPreviewLayout('SUMMARY');
+    } catch (err) {
+      setOpError(
+        err instanceof Error ? err.message : 'Gagal menarik data presensi 1 bulan SIHAWA.'
       );
     } finally {
       setSyncLoading(false);
@@ -238,6 +297,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
 
   const matchedDailyLogs = useMemo(() => {
     if (!syncResult) return [];
+    const isMonthly = syncResult.syncMode === 'MONTHLY_FULL';
     const output: Array<{
       nip: string;
       nama: string;
@@ -256,7 +316,10 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
         (opSession
           ? matchedEmployeeMap.byName.get(normalizeNameForMatch(opSession.displayName))
           : undefined);
-      if (emp && (row.inTime || row.outTime)) {
+      const isExplicitTkStatus =
+        isMonthly &&
+        /\b(tk|alpa|tanpa keterangan|tidak hadir|belum presensi)\b/i.test(row.statusText || '');
+      if (emp && (row.inTime || row.outTime || isExplicitTkStatus)) {
         output.push({
           nip: emp.nip.replace(/\s+/g, ''),
           nama: row.nama || emp.nama,
@@ -270,6 +333,77 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
     }
     return output;
   }, [syncResult, matchedEmployeeMap, opSession, syncDate]);
+
+  const filteredSyncRows = useMemo(() => {
+    if (!syncResult) return [];
+    const q = syncSearch.trim().toLowerCase();
+    if (!q) return syncResult.rows;
+    return syncResult.rows.filter(
+      (r) =>
+        r.nama.toLowerCase().includes(q) ||
+        r.nip.toLowerCase().includes(q) ||
+        r.statusText.toLowerCase().includes(q) ||
+        r.tanggal.includes(q)
+    );
+  }, [syncResult, syncSearch]);
+
+  const monthlyEmployeeSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        nip: string;
+        nama: string;
+        sourceCategory: 'PNS' | 'PPPK';
+        daysCount: number;
+        inCount: number;
+        outCount: number;
+        latestDate: string;
+        latestIn: string;
+        latestOut: string;
+        latestStatus: string;
+        matchedLocal: boolean;
+      }
+    >();
+
+    for (const r of filteredSyncRows) {
+      const key = `${r.nip || ''}|${r.nama || ''}`;
+      const existing = map.get(key);
+      const cleanNip = r.nip.replace(/\D/g, '');
+      const matchedLocal = Boolean(
+        (cleanNip && matchedEmployeeMap.byNip.get(cleanNip)) ||
+          matchedEmployeeMap.byName.get(normalizeNameForMatch(r.nama))
+      );
+      if (!existing) {
+        map.set(key, {
+          key,
+          nip: r.nip,
+          nama: r.nama,
+          sourceCategory: r.sourceCategory,
+          daysCount: 1,
+          inCount: r.inTime ? 1 : 0,
+          outCount: r.outTime ? 1 : 0,
+          latestDate: r.tanggal,
+          latestIn: r.inTime,
+          latestOut: r.outTime,
+          latestStatus: r.statusText,
+          matchedLocal,
+        });
+      } else {
+        existing.daysCount += 1;
+        if (r.inTime) existing.inCount += 1;
+        if (r.outTime) existing.outCount += 1;
+        if (r.tanggal >= existing.latestDate) {
+          existing.latestDate = r.tanggal;
+          existing.latestIn = r.inTime || existing.latestIn;
+          existing.latestOut = r.outTime || existing.latestOut;
+          existing.latestStatus = r.statusText || existing.latestStatus;
+        }
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+  }, [filteredSyncRows, matchedEmployeeMap]);
 
   const handleApplySyncedLogsToCalculator = (alsoSyncToValidation = false) => {
     if (!syncResult || matchedDailyLogs.length === 0) return;
@@ -914,86 +1048,226 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-end gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Sumber Data SIHAWA
-                </label>
-                <select
-                  value={syncMode}
-                  onChange={(e) => setSyncMode(e.target.value as SihawaSyncMode)}
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+                <button
+                  type="button"
+                  onClick={() => setSyncScopeTab('MONTHLY')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    syncScopeTab === 'MONTHLY'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <option value="AUTO">Otomatis (Unit &amp; Riwayat Pribadi)</option>
-                  <option value="DAILY_UNIT">Presensi Harian Unit (Operator)</option>
-                  <option value="REDUCE_PRESENCE">Rekap Potongan Presensi (Reduce)</option>
-                  <option value="HISTORY_CURRENT">Riwayat Bulan Ini (Pegawai)</option>
-                  <option value="HISTORY_PREVIOUS">Riwayat Bulan Lalu (Pegawai)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Kategori Pegawai
-                </label>
-                <select
-                  value={syncCategory}
-                  onChange={(e) => setSyncCategory(e.target.value as 'ALL' | 'PNS' | 'PPPK')}
-                  className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+                  <CalendarDays className="h-3.5 w-3.5 text-sky-700" />
+                  <span>Penarikan 1 Bulan Penuh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncScopeTab('DAILY')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    syncScopeTab === 'DAILY'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <option value="ALL">PNS &amp; PPPK Setda</option>
-                  <option value="PNS">Hanya PNS</option>
-                  <option value="PPPK">Hanya PPPK</option>
-                </select>
+                  <Clock className="h-3.5 w-3.5 text-slate-600" />
+                  <span>Penarikan Harian / Endpoint</span>
+                </button>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Tanggal Presensi
-                </label>
-                <input
-                  type="date"
-                  value={syncDate}
-                  onChange={(e) => setSyncDate(e.target.value)}
-                  className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-800"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleFetchDailyPresence()}
-                disabled={syncLoading}
-                className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>{syncLoading ? 'Menarik Data...' : 'Tarik Presensi SIHAWA'}</span>
-              </button>
-
-              {matchedDailyLogs.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleApplySyncedLogsToCalculator(false)}
-                    className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
-                    <span>Ke Kalkulator ({matchedDailyLogs.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleApplySyncedLogsToCalculator(true)}
-                    className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>Sinkronkan ke Kalkulator &amp; Form Validasi</span>
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => onNavigate('validasi-cetak')}
-                className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <span>Buka Form Validasi Cetak</span>
-              </button>
+              <span className="text-xs text-slate-500">
+                Periode aktif kalkulator:{' '}
+                <strong className="text-slate-800">{period.label}</strong>
+              </span>
             </div>
+
+            {syncScopeTab === 'MONTHLY' ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label
+                      htmlFor="sihawa-month-select"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Bulan Presensi
+                    </label>
+                    <select
+                      id="sihawa-month-select"
+                      value={syncMonth}
+                      onChange={(e) => setSyncMonth(Number(e.target.value))}
+                      className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+                    >
+                      {MONTH_NAMES.map((mName, idx) => (
+                        <option key={mName} value={idx + 1}>
+                          {mName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="sihawa-year-select"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Tahun
+                    </label>
+                    <select
+                      id="sihawa-year-select"
+                      value={syncYear}
+                      onChange={(e) => setSyncYear(Number(e.target.value))}
+                      className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-mono font-medium text-slate-800 tabular-nums"
+                    >
+                      {[period.tahun - 1, period.tahun, period.tahun + 1].map((yr) => (
+                        <option key={yr} value={yr}>
+                          {yr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Kategori Pegawai
+                    </label>
+                    <select
+                      value={syncCategory}
+                      onChange={(e) => setSyncCategory(e.target.value as 'ALL' | 'PNS' | 'PPPK')}
+                      className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+                    >
+                      <option value="ALL">PNS &amp; PPPK Setda</option>
+                      <option value="PNS">Hanya PNS</option>
+                      <option value="PPPK">Hanya PPPK</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleFetchMonthlyPresence()}
+                    disabled={syncLoading}
+                    className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>
+                      {syncLoading ? 'Menarik Presensi 1 Bulan...' : 'Tarik Presensi 1 Bulan'}
+                    </span>
+                  </button>
+
+                  {matchedDailyLogs.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleApplySyncedLogsToCalculator(false)}
+                        className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                        <span>Ke Kalkulator ({matchedDailyLogs.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplySyncedLogsToCalculator(true)}
+                        className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>Sinkronkan 1 Bulan ke Kalkulator &amp; Validasi</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('validasi-cetak')}
+                    className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    <span>Buka Form Validasi Cetak</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Menarik otomatis rekap bulanan dan seluruh hari kerja berjalan di bulan{' '}
+                  <strong className="text-slate-800">
+                    {MONTH_NAMES[syncMonth - 1]} {syncYear}
+                  </strong>{' '}
+                  dari SIHAWA, lalu mencocokkan NIP/nama pegawai Setda untuk pengisian Kalkulator Absensi 1 bulan penuh.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Sumber Data SIHAWA
+                  </label>
+                  <select
+                    value={syncMode}
+                    onChange={(e) => setSyncMode(e.target.value as SihawaSyncMode)}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+                  >
+                    <option value="AUTO">Otomatis (Unit &amp; Riwayat Pribadi)</option>
+                    <option value="DAILY_UNIT">Presensi Harian Unit (Operator)</option>
+                    <option value="REDUCE_PRESENCE">Rekap Potongan Presensi (Reduce)</option>
+                    <option value="HISTORY_CURRENT">Riwayat Bulan Ini (Pegawai)</option>
+                    <option value="HISTORY_PREVIOUS">Riwayat Bulan Lalu (Pegawai)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Kategori Pegawai
+                  </label>
+                  <select
+                    value={syncCategory}
+                    onChange={(e) => setSyncCategory(e.target.value as 'ALL' | 'PNS' | 'PPPK')}
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+                  >
+                    <option value="ALL">PNS &amp; PPPK Setda</option>
+                    <option value="PNS">Hanya PNS</option>
+                    <option value="PPPK">Hanya PPPK</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tanggal Presensi
+                  </label>
+                  <input
+                    type="date"
+                    value={syncDate}
+                    onChange={(e) => setSyncDate(e.target.value)}
+                    className="h-9 rounded-lg border border-slate-200 px-3 text-xs font-mono text-slate-800"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleFetchDailyPresence()}
+                  disabled={syncLoading}
+                  className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{syncLoading ? 'Menarik Data...' : 'Tarik Presensi SIHAWA'}</span>
+                </button>
+
+                {matchedDailyLogs.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleApplySyncedLogsToCalculator(false)}
+                      className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Ke Kalkulator ({matchedDailyLogs.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApplySyncedLogsToCalculator(true)}
+                      className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-emerald-700 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>Sinkronkan ke Kalkulator &amp; Form Validasi</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('validasi-cetak')}
+                  className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  <span>Buka Form Validasi Cetak</span>
+                </button>
+              </div>
+            )}
 
             {syncResult && (
               <div className="space-y-3">
@@ -1014,6 +1288,14 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                     <span className="text-xs font-semibold text-amber-900 mr-1">
                       Tindakan Cepat:
                     </span>
+                    <button
+                      type="button"
+                      disabled={syncLoading}
+                      onClick={() => void handleFetchMonthlyPresence()}
+                      className="h-7 px-2.5 rounded border border-sky-300 bg-sky-50 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-60"
+                    >
+                      Tarik 1 Bulan ({MONTH_NAMES[syncMonth - 1]} {syncYear})
+                    </button>
                     <button
                       type="button"
                       disabled={syncLoading}
@@ -1044,7 +1326,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                       type="button"
                       disabled={syncLoading}
                       onClick={() => void handleFetchDailyPresence('AUTO', syncDate)}
-                      className="h-7 px-2.5 rounded border border-sky-300 bg-sky-50 text-[11px] font-semibold text-sky-900 hover:bg-sky-100 disabled:opacity-60"
+                      className="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60"
                     >
                       Coba Mode Otomatis
                     </button>
@@ -1053,43 +1335,171 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
 
                 {syncResult.rows.length > 0 ? (
                   <>
-                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                      <table className="w-full text-left border-collapse text-xs">
-                        <thead>
-                          <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
-                            <th className="py-2.5 px-3">Nama / NIP</th>
-                            <th className="py-2.5 px-3 font-mono">Tanggal</th>
-                            <th className="py-2.5 px-3">Kategori</th>
-                            <th className="py-2.5 px-3 font-mono">Datang</th>
-                            <th className="py-2.5 px-3 font-mono">Pulang</th>
-                            <th className="py-2.5 px-3">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {syncResult.rows.slice(0, 80).map((r, i) => (
-                            <tr key={`${r.nip}-${r.nama}-${r.tanggal}-${i}`}>
-                              <td className="py-2 px-3">
-                                <p className="font-semibold text-slate-900">{r.nama || '-'}</p>
-                                {r.nip && (
-                                  <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
-                                {r.tanggal || '-'}
-                              </td>
-                              <td className="py-2 px-3 text-slate-600">{r.sourceCategory}</td>
-                              <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
-                                {r.inTime || '-'}
-                              </td>
-                              <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
-                                {r.outTime || '-'}
-                              </td>
-                              <td className="py-2 px-3 text-slate-600">{r.statusText || '-'}</td>
+                    {(syncResult.syncMode === 'MONTHLY_FULL' || monthlyEmployeeSummaries.length > 0) && (
+                      <div className="space-y-3">
+                        {syncResult.syncMode === 'MONTHLY_FULL' && (
+                          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+                              <p className="text-[11px] text-slate-500 font-medium">Pegawai Terbaca</p>
+                              <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                                {syncResult.uniqueEmployees ?? monthlyEmployeeSummaries.length}
+                              </p>
+                            </div>
+                            <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+                              <p className="text-[11px] text-slate-500 font-medium">Hari Kerja Terdata</p>
+                              <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                                {syncResult.workdaysWithData ?? 0} / {syncResult.workdaysTotal ?? 0}
+                              </p>
+                            </div>
+                            <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+                              <p className="text-[11px] text-slate-500 font-medium">Total Baris Presensi</p>
+                              <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                                {syncResult.rows.length}
+                              </p>
+                            </div>
+                            <div className="rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+                              <p className="text-[11px] text-slate-500 font-medium">Cocok Data Setda</p>
+                              <p className="text-lg font-bold text-emerald-700 tabular-nums mt-0.5">
+                                {matchedDailyLogs.length} log
+                              </p>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="relative flex-1 max-w-xs">
+                            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              value={syncSearch}
+                              onChange={(e) => setSyncSearch(e.target.value)}
+                              placeholder="Cari nama, NIP, atau tanggal..."
+                              className="w-full h-8 rounded-lg border border-slate-200 pl-8 pr-3 text-xs text-slate-800 focus:border-sky-600 focus:outline-none"
+                            />
+                          </div>
+                          {syncResult.syncMode === 'MONTHLY_FULL' && (
+                            <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg self-start">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewLayout('SUMMARY')}
+                                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                                  previewLayout === 'SUMMARY'
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Ringkasan Per Pegawai ({monthlyEmployeeSummaries.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewLayout('DAILY_LOG')}
+                                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                                  previewLayout === 'DAILY_LOG'
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                              >
+                                Rincian Log Harian ({filteredSyncRows.length})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {syncResult.syncMode === 'MONTHLY_FULL' && previewLayout === 'SUMMARY' ? (
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                              <th className="py-2.5 px-3">Nama / NIP</th>
+                              <th className="py-2.5 px-3">Kategori</th>
+                              <th className="py-2.5 px-3 text-right font-mono">Hari Terdata</th>
+                              <th className="py-2.5 px-3 text-right font-mono">Scan Datang</th>
+                              <th className="py-2.5 px-3 text-right font-mono">Scan Pulang</th>
+                              <th className="py-2.5 px-3 font-mono">Tanggal Terbaru</th>
+                              <th className="py-2.5 px-3">Status / Kecocokan</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {monthlyEmployeeSummaries.slice(0, 120).map((emp) => (
+                              <tr key={emp.key}>
+                                <td className="py-2 px-3">
+                                  <p className="font-semibold text-slate-900">{emp.nama || '-'}</p>
+                                  {emp.nip && (
+                                    <p className="font-mono text-[11px] text-slate-500">{emp.nip}</p>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-slate-600">{emp.sourceCategory}</td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                                  {emp.daysCount}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                                  {emp.inCount}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                                  {emp.outCount}
+                                </td>
+                                <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
+                                  {emp.latestDate}
+                                  {(emp.latestIn || emp.latestOut) && (
+                                    <span className="text-slate-500 ml-1.5">
+                                      ({emp.latestIn || '-'} / {emp.latestOut || '-'})
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 text-slate-600">
+                                  {emp.matchedLocal ? (
+                                    <span className="font-medium text-emerald-700">Cocok Setda</span>
+                                  ) : (
+                                    <span className="text-slate-500">Non-daftar Setda</span>
+                                  )}
+                                  {emp.latestStatus ? ` · ${emp.latestStatus}` : ''}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                              <th className="py-2.5 px-3">Nama / NIP</th>
+                              <th className="py-2.5 px-3 font-mono">Tanggal</th>
+                              <th className="py-2.5 px-3">Kategori</th>
+                              <th className="py-2.5 px-3 font-mono">Datang</th>
+                              <th className="py-2.5 px-3 font-mono">Pulang</th>
+                              <th className="py-2.5 px-3">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {filteredSyncRows.slice(0, 120).map((r, i) => (
+                              <tr key={`${r.nip}-${r.nama}-${r.tanggal}-${i}`}>
+                                <td className="py-2 px-3">
+                                  <p className="font-semibold text-slate-900">{r.nama || '-'}</p>
+                                  {r.nip && (
+                                    <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
+                                  )}
+                                </td>
+                                <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
+                                  {r.tanggal || '-'}
+                                </td>
+                                <td className="py-2 px-3 text-slate-600">{r.sourceCategory}</td>
+                                <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
+                                  {r.inTime || '-'}
+                                </td>
+                                <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
+                                  {r.outTime || '-'}
+                                </td>
+                                <td className="py-2 px-3 text-slate-600">{r.statusText || '-'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
 
                     <details className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
                       <summary className="cursor-pointer font-semibold text-slate-800">

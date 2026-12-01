@@ -134,7 +134,8 @@ export type SihawaSyncMode =
   | 'DAILY_UNIT'
   | 'REDUCE_PRESENCE'
   | 'HISTORY_CURRENT'
-  | 'HISTORY_PREVIOUS';
+  | 'HISTORY_PREVIOUS'
+  | 'MONTHLY_FULL';
 
 export interface SihawaEndpointDiagnostic {
   path: string;
@@ -157,6 +158,12 @@ export interface SihawaDailySyncResult {
   targetUrl: string;
   category: 'PNS' | 'PPPK' | 'ALL';
   syncScope: 'DAILY_ALL_UNIT' | 'PERSONAL_HISTORY' | 'EMPTY';
+  syncMode?: SihawaSyncMode;
+  month?: number;
+  year?: number;
+  workdaysTotal?: number;
+  workdaysWithData?: number;
+  uniqueEmployees?: number;
   rows: SihawaParsedDailyRow[];
   detectedDateLabel: string;
   availablePaths: string[];
