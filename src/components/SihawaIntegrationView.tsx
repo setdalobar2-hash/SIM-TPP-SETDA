@@ -63,7 +63,8 @@ interface SihawaIntegrationViewProps {
   onBulkImportLogs: (
     parsed: Array<{ nip: string; day: number; inTime: string; outTime: string }>,
     targetPeriod?: { bulan: number; tahun: number },
-    alsoSyncPenalties?: boolean
+    alsoSyncPenalties?: boolean,
+    tkOverrides?: Array<{ nip: string; tkCount: number }>
   ) => void;
 }
 
@@ -131,6 +132,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
   const [syncMonth, setSyncMonth] = useState<number>(() => period.bulan);
   const [syncYear, setSyncYear] = useState<number>(() => period.tahun);
   const [syncSearch, setSyncSearch] = useState<string>('');
+  const [onlyTkFilter, setOnlyTkFilter] = useState<boolean>(false);
   const [previewLayout, setPreviewLayout] = useState<'SUMMARY' | 'DAILY_LOG'>('SUMMARY');
   const [syncLoading, setSyncLoading] = useState<boolean>(false);
   const [syncResult, setSyncResult] = useState<SihawaDailySyncResult | null>(null);
@@ -295,9 +297,38 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
     return { byNip, byName };
   }, [period.employees]);
 
-  const matchedDailyLogs = useMemo(() => {
-    if (!syncResult) return [];
-    const isMonthly = syncResult.syncMode === 'MONTHLY_FULL';
+  const isRowTkIndicator = useCallback((r: SihawaDailySyncResult['rows'][number]): boolean => {
+    if (r.absenceStatus && ['CUTI', 'SAKIT', 'IZIN', 'DL', 'TB', 'LIBUR'].includes(r.absenceStatus)) {
+      return false;
+    }
+    if (r.absenceStatus === 'TK') return true;
+    if (typeof r.tkCount === 'number' && r.tkCount > 0) return true;
+    const text = `${r.statusText || ''} ${r.evidenceStatus || ''}`;
+    return /\b(tk|alpa|alpha|tanpa keterangan|tidak hadir|mangkir|belum presensi|tanpa bukti|ditolak)\b/i.test(
+      text
+    );
+  }, []);
+
+  const { matchedDailyLogs, matchedTkOverrides } = useMemo(() => {
+    if (!syncResult) {
+      return {
+        matchedDailyLogs: [] as Array<{
+          nip: string;
+          nama: string;
+          tanggal: string;
+          day: number;
+          inTime: string;
+          outTime: string;
+          matchedEmpName: string;
+        }>,
+        matchedTkOverrides: [] as Array<{
+          nip: string;
+          tkCount: number;
+          tanggal: string;
+        }>,
+      };
+    }
+
     const output: Array<{
       nip: string;
       nama: string;
@@ -307,6 +338,9 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
       outTime: string;
       matchedEmpName: string;
     }> = [];
+    const tkOverrideMap = new Map<string, { nip: string; tkCount: number; tanggal: string }>();
+
+    const excusedSet = new Set(['CUTI', 'SAKIT', 'IZIN', 'DL', 'TB']);
 
     for (const row of syncResult.rows) {
       const cleanNip = row.nip.replace(/\D/g, '');
@@ -316,36 +350,79 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
         (opSession
           ? matchedEmployeeMap.byName.get(normalizeNameForMatch(opSession.displayName))
           : undefined);
-      const isExplicitTkStatus =
-        isMonthly &&
-        /\b(tk|alpa|tanpa keterangan|tidak hadir|belum presensi)\b/i.test(row.statusText || '');
-      if (emp && (row.inTime || row.outTime || isExplicitTkStatus)) {
+
+      if (!emp) continue;
+      const empNipClean = emp.nip.replace(/\s+/g, '');
+      const tanggalEff = row.tanggal || syncResult.detectedDateLabel || syncDate;
+
+      if (typeof row.tkCount === 'number' && row.tkCount > 0) {
+        const key = `${empNipClean}|${tanggalEff.slice(0, 7)}`;
+        const prev = tkOverrideMap.get(key);
+        if (!prev || row.tkCount > prev.tkCount) {
+          tkOverrideMap.set(key, {
+            nip: empNipClean,
+            tkCount: row.tkCount,
+            tanggal: tanggalEff,
+          });
+        }
+      }
+
+      const isExcused = row.absenceStatus ? excusedSet.has(row.absenceStatus) : false;
+      const isTk = isRowTkIndicator(row);
+
+      let resolvedIn = row.inTime;
+      let resolvedOut = row.outTime;
+
+      if (!resolvedIn && !resolvedOut) {
+        if (isExcused && row.day > 0) {
+          resolvedIn = row.absenceStatus || 'IZIN';
+          resolvedOut = '-';
+        } else if (isTk && row.day > 0) {
+          resolvedIn = '-';
+          resolvedOut = '-';
+        }
+      }
+
+      if (resolvedIn || resolvedOut) {
         output.push({
-          nip: emp.nip.replace(/\s+/g, ''),
+          nip: empNipClean,
           nama: row.nama || emp.nama,
-          tanggal: row.tanggal || syncResult.detectedDateLabel || syncDate,
+          tanggal: tanggalEff,
           day: row.day,
-          inTime: row.inTime,
-          outTime: row.outTime,
+          inTime: resolvedIn,
+          outTime: resolvedOut,
           matchedEmpName: emp.nama,
         });
       }
     }
-    return output;
-  }, [syncResult, matchedEmployeeMap, opSession, syncDate]);
+
+    return {
+      matchedDailyLogs: output,
+      matchedTkOverrides: Array.from(tkOverrideMap.values()),
+    };
+  }, [syncResult, matchedEmployeeMap, opSession, syncDate, isRowTkIndicator]);
+
+  const tkRowCount = useMemo(() => {
+    if (!syncResult) return 0;
+    return syncResult.rows.filter((r) => isRowTkIndicator(r)).length;
+  }, [syncResult, isRowTkIndicator]);
 
   const filteredSyncRows = useMemo(() => {
     if (!syncResult) return [];
     const q = syncSearch.trim().toLowerCase();
-    if (!q) return syncResult.rows;
-    return syncResult.rows.filter(
-      (r) =>
+    return syncResult.rows.filter((r) => {
+      if (onlyTkFilter && !isRowTkIndicator(r)) return false;
+      if (!q) return true;
+      return (
         r.nama.toLowerCase().includes(q) ||
         r.nip.toLowerCase().includes(q) ||
         r.statusText.toLowerCase().includes(q) ||
+        (r.evidenceStatus || '').toLowerCase().includes(q) ||
+        (r.evidenceNote || '').toLowerCase().includes(q) ||
         r.tanggal.includes(q)
-    );
-  }, [syncResult, syncSearch]);
+      );
+    });
+  }, [syncResult, syncSearch, onlyTkFilter, isRowTkIndicator]);
 
   const monthlyEmployeeSummaries = useMemo(() => {
     const map = new Map<
@@ -358,13 +435,21 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
         daysCount: number;
         inCount: number;
         outCount: number;
+        tkDayCount: number;
+        explicitMaxTk: number;
+        tkCount: number;
+        excusedCount: number;
+        evidenceNotes: string[];
         latestDate: string;
         latestIn: string;
         latestOut: string;
         latestStatus: string;
+        latestAbsenceStatus?: string;
         matchedLocal: boolean;
       }
     >();
+
+    const excusedSet = new Set(['CUTI', 'SAKIT', 'IZIN', 'DL', 'TB']);
 
     for (const r of filteredSyncRows) {
       const key = `${r.nip || ''}|${r.nama || ''}`;
@@ -374,7 +459,14 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
         (cleanNip && matchedEmployeeMap.byNip.get(cleanNip)) ||
           matchedEmployeeMap.byName.get(normalizeNameForMatch(r.nama))
       );
+      const rowIsTk = isRowTkIndicator(r);
+      const rowExplicitTk = typeof r.tkCount === 'number' ? r.tkCount : 0;
+      const rowIsExcused = Boolean(r.absenceStatus && excusedSet.has(r.absenceStatus));
+      const noteSnippet = [r.evidenceStatus, r.evidenceNote].filter(Boolean).join(' · ');
+
       if (!existing) {
+        const tkDayCount = rowIsTk ? 1 : 0;
+        const explicitMaxTk = rowExplicitTk;
         map.set(key, {
           key,
           nip: r.nip,
@@ -383,36 +475,51 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
           daysCount: 1,
           inCount: r.inTime ? 1 : 0,
           outCount: r.outTime ? 1 : 0,
+          tkDayCount,
+          explicitMaxTk,
+          tkCount: Math.max(tkDayCount, explicitMaxTk),
+          excusedCount: rowIsExcused ? 1 : 0,
+          evidenceNotes: noteSnippet ? [noteSnippet] : [],
           latestDate: r.tanggal,
           latestIn: r.inTime,
           latestOut: r.outTime,
           latestStatus: r.statusText,
+          latestAbsenceStatus: r.absenceStatus,
           matchedLocal,
         });
       } else {
         existing.daysCount += 1;
         if (r.inTime) existing.inCount += 1;
         if (r.outTime) existing.outCount += 1;
+        if (rowIsTk) existing.tkDayCount += 1;
+        if (rowExplicitTk > existing.explicitMaxTk) existing.explicitMaxTk = rowExplicitTk;
+        existing.tkCount = Math.max(existing.tkDayCount, existing.explicitMaxTk);
+        if (rowIsExcused) existing.excusedCount += 1;
+        if (noteSnippet && !existing.evidenceNotes.includes(noteSnippet) && existing.evidenceNotes.length < 4) {
+          existing.evidenceNotes.push(noteSnippet);
+        }
         if (r.tanggal >= existing.latestDate) {
           existing.latestDate = r.tanggal;
           existing.latestIn = r.inTime || existing.latestIn;
           existing.latestOut = r.outTime || existing.latestOut;
           existing.latestStatus = r.statusText || existing.latestStatus;
+          existing.latestAbsenceStatus = r.absenceStatus || existing.latestAbsenceStatus;
         }
       }
     }
 
     return Array.from(map.values()).sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
-  }, [filteredSyncRows, matchedEmployeeMap]);
+  }, [filteredSyncRows, matchedEmployeeMap, isRowTkIndicator]);
 
   const handleApplySyncedLogsToCalculator = (alsoSyncToValidation = false) => {
-    if (!syncResult || matchedDailyLogs.length === 0) return;
+    if (!syncResult || (matchedDailyLogs.length === 0 && matchedTkOverrides.length === 0)) return;
     const groupedByPeriod = new Map<
       string,
       {
         bulan: number;
         tahun: number;
         items: Array<{ nip: string; day: number; inTime: string; outTime: string }>;
+        tkOverrides: Array<{ nip: string; tkCount: number }>;
       }
     >();
 
@@ -421,7 +528,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
       const tahun = Number(parts[0]) || period.tahun;
       const bulan = Number(parts[1]) || period.bulan;
       const key = `${tahun}-${bulan}`;
-      const bucket = groupedByPeriod.get(key) || { bulan, tahun, items: [] };
+      const bucket = groupedByPeriod.get(key) || { bulan, tahun, items: [], tkOverrides: [] };
       bucket.items.push({
         nip: item.nip,
         day: item.day,
@@ -431,17 +538,28 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
       groupedByPeriod.set(key, bucket);
     }
 
+    for (const ov of matchedTkOverrides) {
+      const parts = (ov.tanggal || syncResult.detectedDateLabel || syncDate).split('-');
+      const tahun = Number(parts[0]) || period.tahun;
+      const bulan = Number(parts[1]) || period.bulan;
+      const key = `${tahun}-${bulan}`;
+      const bucket = groupedByPeriod.get(key) || { bulan, tahun, items: [], tkOverrides: [] };
+      bucket.tkOverrides.push({ nip: ov.nip, tkCount: ov.tkCount });
+      groupedByPeriod.set(key, bucket);
+    }
+
     for (const group of groupedByPeriod.values()) {
       onBulkImportLogs(
         group.items,
         { bulan: group.bulan, tahun: group.tahun },
-        alsoSyncToValidation
+        alsoSyncToValidation,
+        group.tkOverrides
       );
     }
 
     setSyncNotice(
       alsoSyncToValidation
-        ? `${matchedDailyLogs.length} catatan presensi SIHAWA berhasil disinkronkan ke Kalkulator Absensi dan Form Validasi TPP.`
+        ? `${matchedDailyLogs.length} catatan presensi & ${matchedTkOverrides.length} rekap TK SIHAWA berhasil disinkronkan ke Kalkulator Absensi dan Form Validasi TPP (kolom Apel Pagi dikosongkan).`
         : `${matchedDailyLogs.length} catatan presensi SIHAWA berhasil disinkronkan ke Kalkulator Absensi.`
     );
   };
@@ -1150,7 +1268,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                     </span>
                   </button>
 
-                  {matchedDailyLogs.length > 0 && (
+                  {(matchedDailyLogs.length > 0 || matchedTkOverrides.length > 0) && (
                     <>
                       <button
                         type="button"
@@ -1158,7 +1276,10 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                         className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
-                        <span>Ke Kalkulator ({matchedDailyLogs.length})</span>
+                        <span>
+                          Ke Kalkulator ({matchedDailyLogs.length} log
+                          {matchedTkOverrides.length > 0 ? `, ${matchedTkOverrides.length} TK` : ''})
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -1197,7 +1318,10 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                     onChange={(e) => setSyncMode(e.target.value as SihawaSyncMode)}
                     className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
                   >
-                    <option value="AUTO">Otomatis (Unit &amp; Riwayat Pribadi)</option>
+                    <option value="AUTO">Otomatis (Unit, Bukti TK &amp; Riwayat)</option>
+                    <option value="HISTORY_EVIDENCE">
+                      Riwayat Bukti &amp; Detail TK (history-evidence-presence)
+                    </option>
                     <option value="DAILY_UNIT">Presensi Harian Unit (Operator)</option>
                     <option value="REDUCE_PRESENCE">Rekap Potongan Presensi (Reduce)</option>
                     <option value="HISTORY_CURRENT">Riwayat Bulan Ini (Pegawai)</option>
@@ -1238,8 +1362,16 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                   <Download className="h-3.5 w-3.5" />
                   <span>{syncLoading ? 'Menarik Data...' : 'Tarik Presensi SIHAWA'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void handleFetchDailyPresence('HISTORY_EVIDENCE', syncDate)}
+                  disabled={syncLoading}
+                  className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-rose-300 bg-rose-50 text-xs font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  <span>Tarik Detail TK &amp; Bukti</span>
+                </button>
 
-                {matchedDailyLogs.length > 0 && (
+                {(matchedDailyLogs.length > 0 || matchedTkOverrides.length > 0) && (
                   <>
                     <button
                       type="button"
@@ -1247,7 +1379,10 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                       className="inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
-                      <span>Ke Kalkulator ({matchedDailyLogs.length})</span>
+                      <span>
+                        Ke Kalkulator ({matchedDailyLogs.length} log
+                        {matchedTkOverrides.length > 0 ? `, ${matchedTkOverrides.length} TK` : ''})
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -1305,6 +1440,14 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                       className="h-7 px-2.5 rounded border border-amber-300 bg-white text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
                     >
                       Coba Hari Kerja Sebelumnya ({getPreviousWeekdayIso(syncDate)})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncLoading}
+                      onClick={() => void handleFetchDailyPresence('HISTORY_EVIDENCE', syncDate)}
+                      className="h-7 px-2.5 rounded border border-rose-300 bg-rose-50 text-[11px] font-semibold text-rose-900 hover:bg-rose-100 disabled:opacity-60"
+                    >
+                      Coba Riwayat Bukti &amp; TK (Evidence)
                     </button>
                     <button
                       type="button"
@@ -1367,15 +1510,30 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                         )}
 
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                          <div className="relative flex-1 max-w-xs">
-                            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="text"
-                              value={syncSearch}
-                              onChange={(e) => setSyncSearch(e.target.value)}
-                              placeholder="Cari nama, NIP, atau tanggal..."
-                              className="w-full h-8 rounded-lg border border-slate-200 pl-8 pr-3 text-xs text-slate-800 focus:border-sky-600 focus:outline-none"
-                            />
+                          <div className="flex flex-wrap items-center gap-2 flex-1">
+                            <div className="relative flex-1 min-w-[200px] max-w-xs">
+                              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={syncSearch}
+                                onChange={(e) => setSyncSearch(e.target.value)}
+                                placeholder="Cari nama, NIP, TK, atau bukti dukung..."
+                                className="w-full h-8 rounded-lg border border-slate-200 pl-8 pr-3 text-xs text-slate-800 focus:border-sky-600 focus:outline-none"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setOnlyTkFilter((prev) => !prev)}
+                              className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                onlyTkFilter
+                                  ? 'border-rose-400 bg-rose-50 text-rose-900'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              {onlyTkFilter
+                                ? `Filter: Khusus TK (${tkRowCount})`
+                                : `Khusus Baris TK (${tkRowCount})`}
+                            </button>
                           </div>
                           {syncResult.syncMode === 'MONTHLY_FULL' && (
                             <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg self-start">
@@ -1417,12 +1575,13 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                               <th className="py-2.5 px-3 text-right font-mono">Hari Terdata</th>
                               <th className="py-2.5 px-3 text-right font-mono">Scan Datang</th>
                               <th className="py-2.5 px-3 text-right font-mono">Scan Pulang</th>
+                              <th className="py-2.5 px-3 text-right font-mono text-rose-700">TK</th>
                               <th className="py-2.5 px-3 font-mono">Tanggal Terbaru</th>
-                              <th className="py-2.5 px-3">Status / Kecocokan</th>
+                              <th className="py-2.5 px-3">Bukti Dukung / Status</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {monthlyEmployeeSummaries.slice(0, 120).map((emp) => (
+                            {monthlyEmployeeSummaries.slice(0, 140).map((emp) => (
                               <tr key={emp.key}>
                                 <td className="py-2 px-3">
                                   <p className="font-semibold text-slate-900">{emp.nama || '-'}</p>
@@ -1440,6 +1599,15 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                                 <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
                                   {emp.outCount}
                                 </td>
+                                <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                  {emp.tkCount > 0 ? (
+                                    <span className="inline-block px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                                      {emp.tkCount} TK
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">-</span>
+                                  )}
+                                </td>
                                 <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
                                   {emp.latestDate}
                                   {(emp.latestIn || emp.latestOut) && (
@@ -1449,12 +1617,26 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                                   )}
                                 </td>
                                 <td className="py-2 px-3 text-slate-600">
-                                  {emp.matchedLocal ? (
-                                    <span className="font-medium text-emerald-700">Cocok Setda</span>
-                                  ) : (
-                                    <span className="text-slate-500">Non-daftar Setda</span>
-                                  )}
-                                  {emp.latestStatus ? ` · ${emp.latestStatus}` : ''}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {emp.matchedLocal ? (
+                                      <span className="font-medium text-emerald-700">Cocok Setda</span>
+                                    ) : (
+                                      <span className="text-slate-500">Non-daftar Setda</span>
+                                    )}
+                                    {emp.excusedCount > 0 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-[10px] font-semibold text-teal-800">
+                                        {emp.excusedCount} Bukti Sah (0 TK)
+                                      </span>
+                                    )}
+                                    {emp.evidenceNotes.length > 0 && (
+                                      <span className="text-[11px] text-slate-600">
+                                        {emp.evidenceNotes.join(' · ')}
+                                      </span>
+                                    )}
+                                    {emp.latestStatus && emp.evidenceNotes.length === 0 && (
+                                      <span>· {emp.latestStatus}</span>
+                                    )}
+                                  </div>
                                 </td>
                               </tr>
                             ))}
@@ -1471,31 +1653,77 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
                               <th className="py-2.5 px-3">Kategori</th>
                               <th className="py-2.5 px-3 font-mono">Datang</th>
                               <th className="py-2.5 px-3 font-mono">Pulang</th>
-                              <th className="py-2.5 px-3">Status</th>
+                              <th className="py-2.5 px-3 text-center font-mono text-rose-700">TK</th>
+                              <th className="py-2.5 px-3">Bukti Dukung &amp; Status</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {filteredSyncRows.slice(0, 120).map((r, i) => (
-                              <tr key={`${r.nip}-${r.nama}-${r.tanggal}-${i}`}>
-                                <td className="py-2 px-3">
-                                  <p className="font-semibold text-slate-900">{r.nama || '-'}</p>
-                                  {r.nip && (
-                                    <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
-                                  )}
-                                </td>
-                                <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
-                                  {r.tanggal || '-'}
-                                </td>
-                                <td className="py-2 px-3 text-slate-600">{r.sourceCategory}</td>
-                                <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
-                                  {r.inTime || '-'}
-                                </td>
-                                <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
-                                  {r.outTime || '-'}
-                                </td>
-                                <td className="py-2 px-3 text-slate-600">{r.statusText || '-'}</td>
-                              </tr>
-                            ))}
+                            {filteredSyncRows.slice(0, 140).map((r, i) => {
+                              const rowIsTk = isRowTkIndicator(r);
+                              const badgeColor =
+                                r.absenceStatus === 'TK' || rowIsTk
+                                  ? 'bg-rose-100 text-rose-800 border-rose-200'
+                                  : r.absenceStatus &&
+                                      ['CUTI', 'SAKIT', 'IZIN', 'DL', 'TB'].includes(r.absenceStatus)
+                                    ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                    : r.absenceStatus === 'TERLAMBAT' || r.absenceStatus === 'PSW'
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                      : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                              return (
+                                <tr
+                                  key={`${r.nip}-${r.nama}-${r.tanggal}-${i}`}
+                                  className={rowIsTk ? 'bg-rose-50/40' : undefined}
+                                >
+                                  <td className="py-2 px-3">
+                                    <p className="font-semibold text-slate-900">{r.nama || '-'}</p>
+                                    {r.nip && (
+                                      <p className="font-mono text-[11px] text-slate-500">{r.nip}</p>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono tabular-nums text-slate-700">
+                                    {r.tanggal || '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600">{r.sourceCategory}</td>
+                                  <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
+                                    {r.inTime || '-'}
+                                  </td>
+                                  <td className="py-2 px-3 font-mono tabular-nums text-slate-900">
+                                    {r.outTime || '-'}
+                                  </td>
+                                  <td className="py-2 px-3 text-center font-mono tabular-nums">
+                                    {rowIsTk || (r.tkCount && r.tkCount > 0) ? (
+                                      <span className="inline-block px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                                        {r.tkCount && r.tkCount > 0 ? `${r.tkCount} TK` : 'TK'}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400">-</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-600">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {r.absenceStatus && r.absenceStatus !== 'NONE' && (
+                                        <span
+                                          className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-bold ${badgeColor}`}
+                                        >
+                                          {r.absenceStatus}
+                                        </span>
+                                      )}
+                                      {r.evidenceStatus && (
+                                        <span className="text-[11px] font-medium text-slate-800">
+                                          {r.evidenceStatus}
+                                        </span>
+                                      )}
+                                      {r.evidenceNote && (
+                                        <span className="text-[11px] text-slate-600">
+                                          ({r.evidenceNote})
+                                        </span>
+                                      )}
+                                      <span>{r.statusText || '-'}</span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

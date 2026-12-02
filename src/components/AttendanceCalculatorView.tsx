@@ -723,11 +723,15 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                       let cellStyle = 'bg-white text-slate-700 hover:bg-sky-50';
                       if (info.status === 'NONE') cellStyle = 'bg-amber-100 text-amber-950 font-medium';
                       else if (info.status === 'TK') cellStyle = 'bg-rose-50 text-rose-700 font-semibold';
+                      else if (info.status === 'IZIN') cellStyle = 'bg-teal-50 text-teal-800 font-semibold';
                       else if (info.status === 'TERLAMBAT') cellStyle = 'bg-orange-50 text-orange-800';
                       else if (info.status === 'PSW') cellStyle = 'bg-sky-50 text-sky-900';
 
                       const inStr = cell?.inTime || '-';
                       const outStr = cell?.outTime || '-';
+                      const isStatusBadgeCell =
+                        info.status === 'IZIN' ||
+                        ((inStr === '-' || inStr.toUpperCase() === 'TK') && outStr === '-');
                       return (
                         <td
                           key={d.day}
@@ -743,8 +747,8 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                           className={`py-1 px-1 text-center font-mono tabular-nums border-r border-slate-200 cursor-pointer leading-tight ${cellStyle}`}
                           title={`${emp.nama} · Tgl ${d.day} (${info.tags.join(', ') || 'Tepat Waktu'})`}
                         >
-                          {inStr === '-' && outStr === '-' ? (
-                            <span>-</span>
+                          {isStatusBadgeCell ? (
+                            <span>{inStr === '-' ? 'TK' : inStr.toUpperCase()}</span>
                           ) : (
                             <>
                               <div>{inStr}-</div>

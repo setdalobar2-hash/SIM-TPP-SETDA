@@ -229,7 +229,7 @@ export const EmployeeEditModal: React.FC<EmployeeEditModalProps> = ({
                 }
                 className="w-full h-9 rounded-lg border border-slate-200 px-3 text-sm font-mono focus:border-sky-600 focus:outline-none"
               >
-                {[15, 14, 13, 12, 9, 8, 7, 6, 5, 3, 1].map((k) => (
+                {[15, 14, 13, 12, 9, 8, 7, 6, 5, 4, 3, 1].map((k) => (
                   <option key={k} value={k}>
                     Kelas {k}
                   </option>

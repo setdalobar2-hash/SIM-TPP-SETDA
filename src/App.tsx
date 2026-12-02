@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
 import {
   ActiveTab,
@@ -11,7 +11,14 @@ import {
   SignatoryConfig,
   VerificationIssue,
 } from './types/tpp';
-import { createInitialPeriods } from './data/setdaOktober2026';
+import {
+  DEFAULT_SIGNATORIES,
+  buildOktober2026OfficialEmployees,
+  buildPemetaanEmployeesForPeriod,
+  createInitialPeriods,
+  isMatchesPemetaanOrder,
+  needsOktoberOfficialMigration,
+} from './data/setdaOktober2026';
 import { getAllowedSkTppValues, getExpectedPph21Rate } from './data/regulasiData';
 import { EMPTY_PENALTIES, calculateAllEmployees, formatRupiah } from './utils/tppCalculator';
 import {
@@ -28,6 +35,7 @@ import {
   ensureWorkspaceInitialized,
   isPeriodPersisting,
   persistFullPeriodToFirestore,
+  replacePeriodRosterInFirestore,
   saveDeadlineSettingDoc,
   savePaguSettingDoc,
   subscribeAuditLogs,
@@ -68,7 +76,12 @@ const MONTH_NAMES = [
 ];
 
 function getDefaultActivePeriodId(list: PeriodReport[]): string {
-  return list.find((p) => p.id === '2026-10')?.id || list[0]?.id || '2026-10';
+  return (
+    list.find((p) => p.id === '2026-10')?.id ||
+    list.find((p) => p.id === '2026-11')?.id ||
+    list[0]?.id ||
+    '2026-10'
+  );
 }
 
 function cloneEmployeesForNewPeriod(
@@ -104,12 +117,16 @@ export default function App() {
 
   const [periods, setPeriods] = useState<PeriodReport[]>(() => createInitialPeriods());
   const [persistedPeriodIds, setPersistedPeriodIds] = useState<Set<string>>(() => new Set());
+  const [cloudPeriodsHeadersReady, setCloudPeriodsHeadersReady] = useState(false);
+  const [cloudSyncedPeriodIds, setCloudSyncedPeriodIds] = useState<Set<string>>(() => new Set());
+  const [cloudEmptyPeriodIds, setCloudEmptyPeriodIds] = useState<Set<string>>(() => new Set());
   const [persistSyncTick, setPersistSyncTick] = useState(0);
   const [activePeriodId, setActivePeriodId] = useState<string>(() =>
     getDefaultActivePeriodId(createInitialPeriods())
   );
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const migratedPeriodKeysRef = useRef<Set<string>>(new Set());
 
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [paguSettings, setPaguSettings] = useState<PaguAnggaranConfig>({
@@ -139,6 +156,10 @@ export default function App() {
           if (prev === 'server') return prev;
           setUserProfile(null);
           setPersistedPeriodIds(new Set());
+          setCloudPeriodsHeadersReady(false);
+          setCloudSyncedPeriodIds(new Set());
+          setCloudEmptyPeriodIds(new Set());
+          migratedPeriodKeysRef.current.clear();
           setPeriods(createInitialPeriods());
           setAuditLogs([]);
           return null;
@@ -211,39 +232,46 @@ export default function App() {
     if (!authReady || !userProfile || sessionMode !== 'firebase') return;
     const uid = userProfile.uid;
 
-    const unsubPeriods = subscribeWorkspacePeriods(uid, (cloudHeaders) => {
-      setPersistedPeriodIds(new Set(cloudHeaders.map((h) => h.id)));
-      if (cloudHeaders.length === 0) return;
+    const unsubPeriods = subscribeWorkspacePeriods(
+      uid,
+      (cloudHeaders) => {
+        setPersistedPeriodIds(new Set(cloudHeaders.map((h) => h.id)));
+        setCloudPeriodsHeadersReady(true);
+        if (cloudHeaders.length === 0) return;
 
-      setPeriods((prevList) => {
-        const prevMap = new Map(prevList.map((p) => [p.id, p]));
-        for (const h of cloudHeaders) {
-          const existing = prevMap.get(h.id);
-          if (existing) {
-            prevMap.set(h.id, {
-              ...existing,
-              label: h.label,
-              signatories: h.signatories,
-              updatedAt: h.updatedAt,
-            });
-          } else {
-            prevMap.set(h.id, {
-              id: h.id,
-              bulan: h.bulan,
-              tahun: h.tahun,
-              label: h.label,
-              employees: [],
-              dailyLogs: {},
-              signatories: h.signatories,
-              updatedAt: h.updatedAt,
-            });
+        setPeriods((prevList) => {
+          const prevMap = new Map(prevList.map((p) => [p.id, p]));
+          for (const h of cloudHeaders) {
+            const existing = prevMap.get(h.id);
+            if (existing) {
+              prevMap.set(h.id, {
+                ...existing,
+                label: h.label,
+                signatories: h.signatories,
+                updatedAt: h.updatedAt,
+              });
+            } else {
+              prevMap.set(h.id, {
+                id: h.id,
+                bulan: h.bulan,
+                tahun: h.tahun,
+                label: h.label,
+                employees: [],
+                dailyLogs: {},
+                signatories: h.signatories,
+                updatedAt: h.updatedAt,
+              });
+            }
           }
-        }
-        return Array.from(prevMap.values()).sort((a, b) =>
-          a.tahun !== b.tahun ? b.tahun - a.tahun : b.bulan - a.bulan
-        );
-      });
-    });
+          return Array.from(prevMap.values()).sort((a, b) =>
+            a.tahun !== b.tahun ? b.tahun - a.tahun : b.bulan - a.bulan
+          );
+        });
+      },
+      () => {
+        setCloudPeriodsHeadersReady(true);
+      }
+    );
 
     const unsubSettings = subscribeWorkspaceSettings(
       uid,
@@ -284,6 +312,23 @@ export default function App() {
             p.id === activePeriodId ? { ...p, dailyLogs: cloudDailyLogs } : p
           )
         );
+      },
+      (hasEmployees) => {
+        setCloudSyncedPeriodIds((prev) => {
+          if (prev.has(activePeriodId)) return prev;
+          const next = new Set(prev);
+          next.add(activePeriodId);
+          return next;
+        });
+        setCloudEmptyPeriodIds((prev) => {
+          const has = prev.has(activePeriodId);
+          if (hasEmployees && !has) return prev;
+          if (!hasEmployees && has) return prev;
+          const next = new Set(prev);
+          if (hasEmployees) next.delete(activePeriodId);
+          else next.add(activePeriodId);
+          return next;
+        });
       }
     );
 
@@ -360,7 +405,11 @@ export default function App() {
         fieldSummary: payload.fieldSummary,
       };
       if (sessionMode === 'firebase') {
-        await appendAuditLogDoc(userProfile.uid, entryPayload);
+        try {
+          await appendAuditLogDoc(userProfile.uid, entryPayload);
+        } catch (err) {
+          console.warn('Background audit write failed:', err);
+        }
         return;
       }
       if (sessionMode === 'server' && serverToken) {
@@ -393,6 +442,10 @@ export default function App() {
     setServerToken(null);
     setSessionMode(null);
     setUserProfile(null);
+    setCloudPeriodsHeadersReady(false);
+    setCloudSyncedPeriodIds(new Set());
+    setCloudEmptyPeriodIds(new Set());
+    migratedPeriodKeysRef.current.clear();
     setPendingVerificationEmail(null);
     setAuditLogs([]);
     setActiveTab('dashboard');
@@ -436,7 +489,7 @@ export default function App() {
         activePeriod,
         record,
         activePeriod.dailyLogs[record.id] ? undefined : nextLogsForEmp
-      );
+      ).catch((err) => console.warn('Background upsertEmployeeDoc failed:', err));
     }
 
     if (existing) {
@@ -497,13 +550,15 @@ export default function App() {
     }));
 
     if (userProfile && sessionMode === 'firebase') {
-      void deleteEmployeeDoc(userProfile.uid, activePeriod.id, id).then(() =>
-        batchUpdatePeriodEmployeesAndLogs(
-          userProfile.uid,
-          { ...activePeriod, employees: renumbered },
-          renumbered
+      void deleteEmployeeDoc(userProfile.uid, activePeriod.id, id)
+        .then(() =>
+          batchUpdatePeriodEmployeesAndLogs(
+            userProfile.uid,
+            { ...activePeriod, employees: renumbered },
+            renumbered
+          )
         )
-      );
+        .catch((err) => console.warn('Background deleteEmployeeDoc failed:', err));
     }
 
     if (target) {
@@ -538,7 +593,9 @@ export default function App() {
     }));
 
     if (userProfile && sessionMode === 'firebase') {
-      void upsertDailyLogDoc(userProfile.uid, activePeriod, employeeId, updatedEmpLogs);
+      void upsertDailyLogDoc(userProfile.uid, activePeriod, employeeId, updatedEmpLogs).catch(
+        (err) => console.warn('Background upsertDailyLogDoc failed:', err)
+      );
     }
 
     if (target) {
@@ -553,47 +610,223 @@ export default function App() {
     }
   };
 
+  const handleApplyPemetaanRoster = useCallback(
+    (preservePenalties = true, targetPeriod?: PeriodReport) => {
+      const target = targetPeriod || activePeriod;
+      if (!target) return;
+
+      const cal = getMonthCalendar(target.bulan, target.tahun);
+      const { employees: nextEmployees, idMap } = buildPemetaanEmployeesForPeriod(
+        target.id,
+        target.employees,
+        preservePenalties
+      );
+
+      const nextLogs: Record<string, Record<number, DailyAttendanceCell>> = {};
+      for (const [oldId, newId] of idMap.entries()) {
+        if (target.dailyLogs[oldId]) {
+          nextLogs[newId] = target.dailyLogs[oldId];
+        }
+      }
+      const hadAnyLogs = Object.keys(target.dailyLogs).length > 0 || target.id === activePeriod?.id;
+      for (const emp of nextEmployees) {
+        if (!nextLogs[emp.id] && target.dailyLogs[emp.id]) {
+          nextLogs[emp.id] = target.dailyLogs[emp.id];
+        } else if (!nextLogs[emp.id] && hadAnyLogs) {
+          nextLogs[emp.id] = generateSampleMonthlyLogsFromPenalties(emp.penalties, cal);
+        }
+      }
+
+      const updatedPeriod: PeriodReport = {
+        ...target,
+        employees: nextEmployees,
+        dailyLogs: nextLogs,
+        updatedAt: new Date().toISOString(),
+      };
+
+      setPeriods((prevList) =>
+        prevList.map((p) => (p.id === updatedPeriod.id ? updatedPeriod : p))
+      );
+
+      if (userProfile && sessionMode === 'firebase') {
+        void replacePeriodRosterInFirestore(userProfile.uid, updatedPeriod)
+          .catch((err) => console.warn('Background replacePeriodRosterInFirestore failed:', err))
+          .finally(() => setPersistSyncTick((t) => t + 1));
+      }
+
+      if (!targetPeriod) {
+        void recordAudit({
+          employeeName: `Form Validasi (${nextEmployees.length} ASN)`,
+          periodLabel: updatedPeriod.label,
+          action: 'UPDATE',
+          fieldSummary:
+            'Penyesuaian penuh urutan dan daftar pegawai Form Validasi sesuai Pemetaan Setda November 2026 (kolom Apel Pagi dikosongkan)',
+        });
+      }
+    },
+    [activePeriod, userProfile, sessionMode, recordAudit]
+  );
+
+  const handleRestoreOktoberOfficial = useCallback(
+    (targetPeriod?: PeriodReport) => {
+      const target = targetPeriod || activePeriod;
+      if (!target) return;
+
+      const cal = getMonthCalendar(target.bulan, target.tahun);
+      const nextEmployees = buildOktober2026OfficialEmployees('okt-2026-10');
+      const nextLogs: Record<string, Record<number, DailyAttendanceCell>> = {};
+      for (const emp of nextEmployees) {
+        nextLogs[emp.id] = generateSampleMonthlyLogsFromPenalties(emp.penalties, cal);
+      }
+
+      const updatedPeriod: PeriodReport = {
+        ...target,
+        employees: nextEmployees,
+        dailyLogs: nextLogs,
+        signatories: {
+          ...DEFAULT_SIGNATORIES,
+          tanggalSurat: target.label || 'Oktober 2026',
+          statusValidasiBkpsdm:
+            target.signatories?.statusValidasiBkpsdm || 'MENUNGGU',
+        },
+        updatedAt: new Date().toISOString(),
+      };
+
+      setPeriods((prevList) =>
+        prevList.map((p) => (p.id === updatedPeriod.id ? updatedPeriod : p))
+      );
+
+      if (userProfile && sessionMode === 'firebase') {
+        void replacePeriodRosterInFirestore(userProfile.uid, updatedPeriod)
+          .catch((err) => console.warn('Background replacePeriodRosterInFirestore failed:', err))
+          .finally(() => setPersistSyncTick((t) => t + 1));
+      }
+
+      if (!targetPeriod) {
+        void recordAudit({
+          employeeName: `Form Validasi (${nextEmployees.length} ASN)`,
+          periodLabel: updatedPeriod.label,
+          action: 'UPDATE',
+          fieldSummary:
+            'Penyesuaian data & urutan Form Validasi Oktober 2026 sesuai dokumen resmi Setda (111 PNS/CPNS + 18 PPPK)',
+        });
+      }
+    },
+    [activePeriod, userProfile, sessionMode, recordAudit]
+  );
+
+  // Otomatis menyelaraskan periode 2026-10 ke dataset resmi Oktober 2026 (129 ASN),
+  // dan periode 2026-11+ ke urutan Pemetaan Setda November 2026 (137 ASN)
+  useEffect(() => {
+    if (!authReady || !userProfile || !activePeriod) return;
+    if (sessionMode === 'firebase') {
+      if (isPeriodPersisting(userProfile.uid, activePeriod.id)) return;
+      if (!cloudPeriodsHeadersReady) return;
+      if (persistedPeriodIds.has(activePeriod.id) && !cloudSyncedPeriodIds.has(activePeriod.id)) {
+        return;
+      }
+    }
+
+    const needsEmptyCloudRecovery =
+      sessionMode === 'firebase' && cloudEmptyPeriodIds.has(activePeriod.id);
+    if (activePeriod.employees.length === 0 && !needsEmptyCloudRecovery) return;
+
+    const migKey = `${sessionMode || 'local'}:${activePeriod.id}`;
+    if (migratedPeriodKeysRef.current.has(migKey)) return;
+
+    if (activePeriod.id === '2026-10') {
+      if (needsOktoberOfficialMigration(activePeriod) || needsEmptyCloudRecovery) {
+        migratedPeriodKeysRef.current.add(migKey);
+        handleRestoreOktoberOfficial(activePeriod);
+      }
+      return;
+    }
+
+    if (activePeriod.id >= '2026-11') {
+      const needsOrderMigration = !isMatchesPemetaanOrder(activePeriod.employees);
+      if (needsOrderMigration || needsEmptyCloudRecovery) {
+        migratedPeriodKeysRef.current.add(migKey);
+        handleApplyPemetaanRoster(true, activePeriod);
+      }
+    } else if (needsEmptyCloudRecovery) {
+      migratedPeriodKeysRef.current.add(migKey);
+      handleRestoreOktoberOfficial(activePeriod);
+    }
+  }, [
+    authReady,
+    userProfile,
+    sessionMode,
+    activePeriod,
+    cloudPeriodsHeadersReady,
+    persistedPeriodIds,
+    cloudSyncedPeriodIds,
+    cloudEmptyPeriodIds,
+    handleApplyPemetaanRoster,
+    handleRestoreOktoberOfficial,
+  ]);
+
   const handleSyncCalculatorToValidation = (holidays: number[]) => {
     const calendar = getMonthCalendar(activePeriod.bulan, activePeriod.tahun, holidays);
+    const shouldClearApel = activePeriod.id >= '2026-11';
     const nextEmployees = activePeriod.employees.map((emp) => {
       const daysMap = activePeriod.dailyLogs[emp.id];
       if (!daysMap) return emp;
+      const agg = aggregateAttendancePenalties(daysMap, calendar, emp.penalties);
       return {
         ...emp,
-        penalties: aggregateAttendancePenalties(daysMap, calendar, emp.penalties),
+        penalties: {
+          ...agg,
+          ...(shouldClearApel ? { apel: 0 } : {}),
+        },
       };
     });
 
     updateActivePeriod((p) => ({ ...p, employees: nextEmployees }));
 
     if (userProfile && sessionMode === 'firebase') {
-      void batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, nextEmployees);
+      void batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, nextEmployees).catch(
+        (err) => console.warn('Background batchUpdatePeriodEmployeesAndLogs failed:', err)
+      );
     }
 
     void recordAudit({
       employeeName: `Seluruh ASN (${activePeriod.employees.length} Pegawai)`,
       periodLabel: activePeriod.label,
       action: 'SYNC_ABSENSI',
-      fieldSummary: `Sinkronisasi massal kalkulator absensi harian (${holidays.length} hari libur nasional)`,
+      fieldSummary: `Sinkronisasi massal kalkulator absensi harian (${holidays.length} hari libur nasional${shouldClearApel ? ', Apel Pagi dikosongkan' : ''})`,
     });
   };
 
   const handleBulkImportLogs = (
     parsed: Array<{ nip: string; day: number; inTime: string; outTime: string }>,
     targetPeriod?: { bulan: number; tahun: number },
-    alsoSyncPenalties = false
+    alsoSyncPenalties = false,
+    tkOverrides?: Array<{ nip: string; tkCount: number }>
   ) => {
     const resolvedBulan = targetPeriod?.bulan ?? activePeriod.bulan;
     const resolvedTahun = targetPeriod?.tahun ?? activePeriod.tahun;
     const targetId = `${resolvedTahun}-${String(resolvedBulan).padStart(2, '0')}`;
     const targetLabel = `${MONTH_NAMES[resolvedBulan - 1]} ${resolvedTahun}`;
 
+    const tkOverrideMap = new Map<string, number>();
+    if (tkOverrides && tkOverrides.length > 0) {
+      for (const ov of tkOverrides) {
+        const cleanNip = ov.nip.replace(/\D/g, '');
+        if (!cleanNip) continue;
+        const prevVal = tkOverrideMap.get(cleanNip) ?? 0;
+        if (ov.tkCount > prevVal) {
+          tkOverrideMap.set(cleanNip, ov.tkCount);
+        }
+      }
+    }
+
     const applyLogsToPeriod = (p: PeriodReport): PeriodReport => {
       const nextLogs = { ...p.dailyLogs };
       const cal = getMonthCalendar(p.bulan, p.tahun);
       const touchedEmpIds = new Set<string>();
       for (const item of parsed) {
-        const emp = p.employees.find((e) => e.nip.replace(/\s+/g, '') === item.nip);
+        const cleanItemNip = item.nip.replace(/\D/g, '');
+        const emp = p.employees.find((e) => e.nip.replace(/\D/g, '') === cleanItemNip);
         if (emp) {
           touchedEmpIds.add(emp.id);
           const baseLogs =
@@ -604,14 +837,34 @@ export default function App() {
           };
         }
       }
+
+      if (alsoSyncPenalties && tkOverrideMap.size > 0) {
+        for (const emp of p.employees) {
+          const cleanNip = emp.nip.replace(/\D/g, '');
+          if (tkOverrideMap.has(cleanNip)) {
+            touchedEmpIds.add(emp.id);
+          }
+        }
+      }
+
       const nextEmployees = alsoSyncPenalties
         ? p.employees.map((emp) => {
             if (!touchedEmpIds.has(emp.id)) return emp;
-            const daysMap = nextLogs[emp.id];
-            if (!daysMap) return emp;
+            const daysMap =
+              nextLogs[emp.id] || generateSampleMonthlyLogsFromPenalties(emp.penalties, cal);
+            const agg = aggregateAttendancePenalties(daysMap, cal, emp.penalties);
+            const overrideTk = tkOverrideMap.get(emp.nip.replace(/\D/g, ''));
+            const finalTk =
+              typeof overrideTk === 'number' && overrideTk > agg.tk
+                ? Math.min(31, overrideTk)
+                : agg.tk;
             return {
               ...emp,
-              penalties: aggregateAttendancePenalties(daysMap, cal, emp.penalties),
+              penalties: {
+                ...agg,
+                tk: finalTk,
+                apel: 0,
+              },
             };
           })
         : p.employees;
@@ -633,19 +886,27 @@ export default function App() {
         prevList.map((p) => (p.id === targetId ? updatedOrCreatedPeriod : p))
       );
       if (userProfile && sessionMode === 'firebase') {
-        const touchedIds = new Set(
-          parsed
-            .map((item) =>
-              updatedOrCreatedPeriod.employees.find(
-                (e) => e.nip.replace(/\s+/g, '') === item.nip
-              )?.id
-            )
-            .filter((x): x is string => Boolean(x))
-        );
-        const logsToWrite = Array.from(touchedIds).map((employeeId) => ({
-          employeeId,
-          days: updatedOrCreatedPeriod.dailyLogs[employeeId] || {},
-        }));
+        const touchedIds = new Set<string>();
+        for (const item of parsed) {
+          const cleanItemNip = item.nip.replace(/\D/g, '');
+          const matchedEmp = updatedOrCreatedPeriod.employees.find(
+            (e) => e.nip.replace(/\D/g, '') === cleanItemNip
+          );
+          if (matchedEmp) touchedIds.add(matchedEmp.id);
+        }
+        if (alsoSyncPenalties && tkOverrideMap.size > 0) {
+          for (const emp of updatedOrCreatedPeriod.employees) {
+            if (tkOverrideMap.has(emp.nip.replace(/\D/g, ''))) {
+              touchedIds.add(emp.id);
+            }
+          }
+        }
+        const logsToWrite = Array.from(touchedIds)
+          .filter((employeeId) => Boolean(updatedOrCreatedPeriod.dailyLogs[employeeId]))
+          .map((employeeId) => ({
+            employeeId,
+            days: updatedOrCreatedPeriod.dailyLogs[employeeId],
+          }));
         const employeesToWrite = alsoSyncPenalties
           ? updatedOrCreatedPeriod.employees.filter((emp) => touchedIds.has(emp.id))
           : [];
@@ -654,7 +915,7 @@ export default function App() {
           updatedOrCreatedPeriod,
           employeesToWrite,
           logsToWrite
-        );
+        ).catch((err) => console.warn('Background batchUpdatePeriodEmployeesAndLogs failed:', err));
       }
     } else {
       const populatedPeriods = periods.filter((p) => p.employees.length > 0);
@@ -687,9 +948,9 @@ export default function App() {
         )
       );
       if (userProfile && sessionMode === 'firebase') {
-        void persistFullPeriodToFirestore(userProfile.uid, updatedOrCreatedPeriod).finally(() =>
-          setPersistSyncTick((t) => t + 1)
-        );
+        void persistFullPeriodToFirestore(userProfile.uid, updatedOrCreatedPeriod)
+          .catch((err) => console.warn('Background persistFullPeriodToFirestore failed:', err))
+          .finally(() => setPersistSyncTick((t) => t + 1));
       }
     }
 
@@ -704,7 +965,7 @@ export default function App() {
       periodLabel: targetLabel,
       action: 'SYNC_ABSENSI',
       fieldSummary: alsoSyncPenalties
-        ? `Mengimpor ${parsed.length} sel log presensi harian dan menyinkronkan potongan Form Validasi periode ${targetLabel}`
+        ? `Mengimpor ${parsed.length} sel log presensi harian SIHAWA (${tkOverrideMap.size} ringkasan TK) dan menyinkronkan potongan Form Validasi periode ${targetLabel}`
         : `Mengimpor ${parsed.length} sel log presensi harian ke kalkulator periode ${targetLabel}`,
     });
   };
@@ -734,7 +995,9 @@ export default function App() {
     updateActivePeriod((p) => ({ ...p, employees: updatedList }));
 
     if (userProfile && sessionMode === 'firebase' && updatedEmp) {
-      void upsertEmployeeDoc(userProfile.uid, activePeriod, updatedEmp);
+      void upsertEmployeeDoc(userProfile.uid, activePeriod, updatedEmp).catch((err) =>
+        console.warn('Background upsertEmployeeDoc failed:', err)
+      );
     }
 
     void recordAudit({
@@ -769,7 +1032,9 @@ export default function App() {
     updateActivePeriod((p) => ({ ...p, employees: updatedEmployees }));
 
     if (userProfile && sessionMode === 'firebase' && modifiedOnly.length > 0) {
-      void batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, modifiedOnly);
+      void batchUpdatePeriodEmployeesAndLogs(userProfile.uid, activePeriod, modifiedOnly).catch(
+        (err) => console.warn('Background batchUpdatePeriodEmployeesAndLogs failed:', err)
+      );
     }
 
     if (fixableCount > 0) {
@@ -788,7 +1053,9 @@ export default function App() {
       signatories: sig,
     }));
     if (userProfile && sessionMode === 'firebase') {
-      void updatePeriodSignatoriesDoc(userProfile.uid, activePeriod, sig);
+      void updatePeriodSignatoriesDoc(userProfile.uid, activePeriod, sig).catch((err) =>
+        console.warn('Background updatePeriodSignatoriesDoc failed:', err)
+      );
     }
   };
 
@@ -802,7 +1069,9 @@ export default function App() {
       signatories: nextSig,
     }));
     if (userProfile && sessionMode === 'firebase') {
-      void updatePeriodSignatoriesDoc(userProfile.uid, activePeriod, nextSig);
+      void updatePeriodSignatoriesDoc(userProfile.uid, activePeriod, nextSig).catch((err) =>
+        console.warn('Background updatePeriodSignatoriesDoc failed:', err)
+      );
     }
     void recordAudit({
       employeeName: 'Validasi Status BKPSDM',
@@ -851,9 +1120,9 @@ export default function App() {
     );
     setActivePeriodId(targetId);
     if (userProfile && sessionMode === 'firebase') {
-      void persistFullPeriodToFirestore(userProfile.uid, newPeriod).finally(() =>
-        setPersistSyncTick((t) => t + 1)
-      );
+      void persistFullPeriodToFirestore(userProfile.uid, newPeriod)
+        .catch((err) => console.warn('Background persistFullPeriodToFirestore failed:', err))
+        .finally(() => setPersistSyncTick((t) => t + 1));
     }
   };
 
@@ -1119,8 +1388,24 @@ export default function App() {
               onSaveEmployee={handleSaveEmployee}
               onDeleteEmployee={handleDeleteEmployee}
               onSyncFromCalculator={() => handleSyncCalculatorToValidation([])}
+              onApplyPemetaanRoster={
+                activePeriod.id >= '2026-11'
+                  ? () => handleApplyPemetaanRoster(true)
+                  : undefined
+              }
+              onRestoreOktoberOfficial={
+                activePeriod.id === '2026-10'
+                  ? () => handleRestoreOktoberOfficial()
+                  : undefined
+              }
               onUpdateBkpsdmStatus={handleUpdateBkpsdmStatus}
               onNavigate={setActiveTab}
+              isLoadingData={
+                sessionMode === 'firebase' &&
+                isActivePeriodPersisted &&
+                activePeriod.employees.length === 0 &&
+                !cloudSyncedPeriodIds.has(activePeriodId)
+              }
             />
           )}
           {activeTab === 'validasi-cetak' && (
@@ -1133,6 +1418,12 @@ export default function App() {
               onUpdateBkpsdmStatus={handleUpdateBkpsdmStatus}
               onSyncFromCalculator={() => handleSyncCalculatorToValidation([])}
               onNavigate={setActiveTab}
+              isLoadingData={
+                sessionMode === 'firebase' &&
+                isActivePeriodPersisted &&
+                activePeriod.employees.length === 0 &&
+                !cloudSyncedPeriodIds.has(activePeriodId)
+              }
             />
           )}
           {activeTab === 'kalkulator' && (

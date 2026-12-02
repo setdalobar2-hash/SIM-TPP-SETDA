@@ -38,7 +38,7 @@ function mapRowsForExcel(list: CalculatedEmployeeTPP[]) {
     '>12': e.penalties.tmkLebih12,
     TK: e.penalties.tk,
     TMKC: e.penalties.tmkc,
-    APEL: e.penalties.apel,
+    APEL: e.penalties.apel > 0 ? e.penalties.apel : '',
     TL1: e.penalties.tl1,
     TL2: e.penalties.tl2,
     TL3: e.penalties.tl3,
@@ -174,9 +174,7 @@ export function exportToExcel(period: PeriodReport, calculated: CalculatedEmploy
   const pnsList = calculated.filter((e) => e.kategori !== 'PPPK');
   const pppkList = calculated.filter((e) => e.kategori === 'PPPK');
 
-  // Sheet 1: PNS & CPNS
-  const wsPns = XLSX.utils.json_to_sheet(mapRowsForExcel(pnsList));
-  wsPns['!cols'] = [
+  const baseCols = [
     { wch: 5 }, { wch: 34 }, { wch: 20 }, { wch: 7 }, { wch: 8 }, { wch: 28 }, { wch: 36 }, { wch: 5 },
     { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 13 },
     ...Array(19).fill({ wch: 5 }),
@@ -184,11 +182,20 @@ export function exportToExcel(period: PeriodReport, calculated: CalculatedEmploy
     { wch: 28 }, { wch: 14 }, { wch: 12 }, { wch: 14 }, { wch: 15 },
     { wch: 9 }, { wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 15 }, { wch: 16 }, { wch: 15 },
   ];
+
+  // Sheet 1: Semua ASN (Urutan Pemetaan)
+  const wsAll = XLSX.utils.json_to_sheet(mapRowsForExcel(calculated));
+  wsAll['!cols'] = baseCols;
+  XLSX.utils.book_append_sheet(wb, wsAll, 'Semua ASN (Pemetaan)');
+
+  // Sheet 2: PNS & CPNS
+  const wsPns = XLSX.utils.json_to_sheet(mapRowsForExcel(pnsList));
+  wsPns['!cols'] = baseCols;
   XLSX.utils.book_append_sheet(wb, wsPns, 'PNS & CPNS');
 
-  // Sheet 2: PPPK
+  // Sheet 3: PPPK
   const wsPppk = XLSX.utils.json_to_sheet(mapRowsForExcel(pppkList));
-  wsPppk['!cols'] = wsPns['!cols'];
+  wsPppk['!cols'] = baseCols;
   XLSX.utils.book_append_sheet(wb, wsPppk, 'PPPK');
 
   // Sheet 3: Ringkasan per Bagian
@@ -243,7 +250,7 @@ export function exportToExcel(period: PeriodReport, calculated: CalculatedEmploy
 export async function exportRekapitulasiPDF(
   period: PeriodReport,
   calculated: CalculatedEmployeeTPP[],
-  scope: 'ALL' | 'PNS' | 'PPPK' = 'ALL',
+  scope: 'SEPARATE' | 'ALL' | 'PNS' | 'PPPK' = 'SEPARATE',
   unitSubtitle?: string
 ): Promise<void> {
   const doc = new jsPDF({
@@ -254,11 +261,27 @@ export async function exportRekapitulasiPDF(
 
   const logoDataUrl = await loadImageAsDataUrl('/assets/aistudio/logo_lobar_5ed90816.jpg');
   const groups: Array<{ title: string; rows: CalculatedEmployeeTPP[] }> = [];
-  if (scope === 'ALL' || scope === 'PNS') {
+  if (scope === 'SEPARATE') {
+    const pns = calculated.filter((e) => e.kategori !== 'PPPK');
+    const pppk = calculated.filter((e) => e.kategori === 'PPPK');
+    if (pns.length > 0 || pppk.length === 0) {
+      groups.push({ title: `PNS & CPNS (${pns.length} ASN)`, rows: pns });
+    }
+    if (pppk.length > 0) {
+      groups.push({ title: `PPPK (${pppk.length} ASN)`, rows: pppk });
+    }
+  } else if (scope === 'ALL') {
+    groups.push({
+      title:
+        period.id === '2026-10'
+          ? `PNS, CPNS & PPPK (${calculated.length} ASN)`
+          : `PNS, CPNS & PPPK - Urutan Pemetaan (${calculated.length} ASN)`,
+      rows: calculated,
+    });
+  } else if (scope === 'PNS') {
     const pns = calculated.filter((e) => e.kategori !== 'PPPK');
     groups.push({ title: `PNS & CPNS (${pns.length} ASN)`, rows: pns });
-  }
-  if (scope === 'ALL' || scope === 'PPPK') {
+  } else if (scope === 'PPPK') {
     const pppk = calculated.filter((e) => e.kategori === 'PPPK');
     groups.push({ title: `PPPK (${pppk.length} ASN)`, rows: pppk });
   }
@@ -270,8 +293,8 @@ export async function exportRekapitulasiPDF(
 
   const BLUE_HDR: [number, number, number] = [0, 112, 192];
   const CYAN_HDR: [number, number, number] = [0, 176, 240];
+  const NAVY_HDR: [number, number, number] = [15, 23, 42];
   const RED_HDR: [number, number, number] = [220, 38, 38];
-  const ORANGE_HDR: [number, number, number] = [234, 88, 12];
   const YELLOW_HDR: [number, number, number] = [253, 224, 71];
   const LAVENDER_BG: [number, number, number] = [243, 232, 255];
   const CREAM_BG: [number, number, number] = [254, 249, 195];
@@ -358,7 +381,7 @@ export async function exportRekapitulasiPDF(
       moneyDash(e.totalPot), // 58 TOTAL POT.
       e.definitif > 0 ? formatRupiah(e.definitif) : '-', // 59 DEFINITIF
       e.plt ? e.plt.skpPlt : '', // 60 KIN
-      e.plt && e.plt.potPltPersen > 0 ? `${e.plt.potPltPersen}%` : '', // 61 POT %
+      e.plt ? (e.plt.potPltPersen > 0 ? `${e.plt.potPltPersen}%` : '-') : '', // 61 POT %
       e.plt ? e.plt.jabatanPlt : '', // 62 JAB PLT
       e.plt ? formatRupiah(e.plt.tppPltDasar) : '', // 63 TPP PLT
       e.plt20 > 0 ? formatRupiah(e.plt20) : '-', // 64 20%
@@ -439,7 +462,7 @@ export async function exportRekapitulasiPDF(
         cellPadding: 0.55,
       },
       footStyles: {
-        fillColor: [248, 250, 252],
+        fillColor: [255, 255, 255],
         textColor: [15, 23, 42],
         fontStyle: 'bold',
         fontSize: 4.6,
@@ -491,9 +514,9 @@ export async function exportRekapitulasiPDF(
         ],
         [
           { content: '>1\n2', styles: { fillColor: BLUE_HDR, textColor: [255, 255, 255] } },
-          { content: 'TK', styles: { fillColor: RED_HDR, textColor: [255, 255, 255] } },
-          { content: 'T\nM\nK\nC', styles: { fillColor: ORANGE_HDR, textColor: [255, 255, 255] } },
-          { content: 'AP\nEL', styles: { fillColor: CYAN_HDR, textColor: [15, 23, 42] } },
+          { content: 'TK', styles: { fillColor: NAVY_HDR, textColor: [255, 255, 255] } },
+          { content: 'T\nM\nK\nC', styles: { fillColor: RED_HDR, textColor: [255, 255, 255] } },
+          { content: 'AP\nEL', styles: { fillColor: BLUE_HDR, textColor: [255, 255, 255] } },
           { content: 'TL\n1', styles: { fillColor: BLUE_HDR, textColor: [255, 255, 255] } },
           { content: 'TL\n2', styles: { fillColor: BLUE_HDR, textColor: [255, 255, 255] } },
           { content: 'TL\n3', styles: { fillColor: BLUE_HDR, textColor: [255, 255, 255] } },
@@ -557,9 +580,9 @@ export async function exportRekapitulasiPDF(
         28: { halign: 'center', cellWidth: 2.85 },
         29: { halign: 'right', cellWidth: 9.0 },
         30: { halign: 'right', cellWidth: 8.4 },
-        31: { halign: 'right', cellWidth: 8.4, fillColor: [248, 240, 255] },
+        31: { halign: 'right', cellWidth: 8.4 },
         32: { halign: 'right', cellWidth: 9.0 },
-        33: { halign: 'right', cellWidth: 9.0, fillColor: [254, 252, 232] },
+        33: { halign: 'right', cellWidth: 9.0 },
         34: { halign: 'right', cellWidth: 10.4 },
         35: { halign: 'center', cellWidth: 5.0 },
         36: { halign: 'center', cellWidth: 4.4 },
@@ -631,7 +654,11 @@ export async function exportRekapitulasiPDF(
     doc.setFontSize(6.6);
     doc.text('VERIFIKATOR', 26, blockY + 21, { align: 'center' });
     doc.text('BKPSDM KAB. LOMBOK BARAT,', 26, blockY + 24.5, { align: 'center' });
-    if (period.signatories.verifikatorNama && period.signatories.verifikatorNama !== 'VERIFIKATOR BKPSDM') {
+    if (
+      period.signatories.verifikatorNama &&
+      period.signatories.verifikatorNama !== 'VERIFIKATOR BKPSDM' &&
+      period.signatories.verifikatorNama !== 'Tim Verifikator BKPSDM Kab. Lombok Barat'
+    ) {
       doc.setFont('helvetica', 'bold');
       doc.text(period.signatories.verifikatorNama, 26, blockY + 32.5, { align: 'center' });
       doc.setFont('helvetica', 'normal');

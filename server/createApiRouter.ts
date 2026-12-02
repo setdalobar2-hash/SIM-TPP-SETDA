@@ -741,6 +741,7 @@ export function mountApiRoutes(app: Express): void {
         rawMode === 'REDUCE_PRESENCE' ||
         rawMode === 'HISTORY_CURRENT' ||
         rawMode === 'HISTORY_PREVIOUS' ||
+        rawMode === 'HISTORY_EVIDENCE' ||
         rawMode === 'MONTHLY_FULL' ||
         rawMode === 'AUTO'
           ? rawMode

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
 import type {
+  SihawaAbsenceStatus,
   SihawaChartSlice,
   SihawaDailySyncResult,
   SihawaDashboardPayload,
@@ -934,6 +935,12 @@ function extractDetectedAjaxCandidates(html: string, basePath: string): Detected
       lower.includes('attendance') ||
       lower.includes('monitoring') ||
       lower.includes('reduce') ||
+      lower.includes('evidence') ||
+      lower.includes('bukti') ||
+      lower.includes('izin') ||
+      lower.includes('sakit') ||
+      lower.includes('cuti') ||
+      lower.includes('alpa') ||
       lower.includes('datatable') ||
       lower.includes('tpp') ||
       lower.includes('apel') ||
@@ -1334,6 +1341,103 @@ function detectMatrixDayColumns(headers: string[]): Array<{ colIdx: number; day:
   return dayCols.length >= 10 ? dayCols : [];
 }
 
+function classifySihawaRowDetails(params: {
+  inTime: string;
+  outTime: string;
+  rawStatusText: string;
+  evidenceText?: string;
+  keteranganText?: string;
+  tkColText?: string;
+  isEvidenceEndpoint?: boolean;
+}): {
+  absenceStatus?: SihawaAbsenceStatus;
+  evidenceStatus?: string;
+  evidenceNote?: string;
+  tkCount?: number;
+} {
+  const rawStatus = (params.rawStatusText || '').trim();
+  const rawEvidence = (params.evidenceText || '').trim();
+  const rawKet = (params.keteranganText || '').trim();
+  const rawTk = (params.tkColText || '').trim();
+  const combined = `${rawStatus} ${rawEvidence} ${rawKet}`.toLowerCase();
+
+  let tkCount: number | undefined;
+  if (rawTk) {
+    const numMatch = rawTk.match(/\b(\d{1,2})\b/);
+    if (numMatch) {
+      const n = Number(numMatch[1]);
+      if (Number.isFinite(n) && n >= 0 && n <= 31) {
+        tkCount = n;
+      }
+    } else if (/^(ya|true|tk|alpa|alpha|✓|v)$/i.test(rawTk)) {
+      tkCount = 1;
+    }
+  }
+
+  const hasTimes = Boolean(params.inTime || params.outTime);
+
+  // Periksa kategori izin sah lebih dulu agar Cuti/Sakit/Izin/DL/TB tidak pernah terhitung TK
+  let absenceStatus: SihawaAbsenceStatus | undefined;
+  if (/\b(libur|holiday|akhir pekan|sabtu|minggu)\b/i.test(combined)) {
+    absenceStatus = 'LIBUR';
+  } else if (/\b(cuti|ct|cb|cs|cap)\b/i.test(combined)) {
+    absenceStatus = 'CUTI';
+  } else if (/\b(sakit|skt)\b/i.test(combined)) {
+    absenceStatus = 'SAKIT';
+  } else if (/\b(dinas luar|tugas luar|dl|spd|sppd)\b/i.test(combined)) {
+    absenceStatus = 'DL';
+  } else if (/\b(tugas belajar|tb)\b/i.test(combined)) {
+    absenceStatus = 'TB';
+  } else if (/\b(izin|ijin|dispensasi)\b/i.test(combined) && !/\btanpa\s+izin\b/i.test(combined)) {
+    absenceStatus = 'IZIN';
+  }
+
+  const isExplicitTk =
+    /\b(tk|tanpa keterangan|alpa|alpha|tidak hadir|mangkir|belum presensi|tanpa bukti|tidak ada bukti|tanpa izin)\b/i.test(
+      combined
+    ) ||
+    /\b(ditolak|reject(?:ed)?|invalid|tidak disetujui|belum upload|tidak valid)\b/i.test(
+      `${rawEvidence} ${rawStatus}`
+    ) ||
+    (typeof tkCount === 'number' && tkCount > 0 && !hasTimes && !absenceStatus);
+
+  if (!absenceStatus && isExplicitTk) {
+    absenceStatus = 'TK';
+  } else if (
+    !absenceStatus &&
+    params.isEvidenceEndpoint &&
+    !hasTimes &&
+    /^(belum|kosong|none|-|tanpa)$/i.test(rawStatus)
+  ) {
+    absenceStatus = 'TK';
+  } else if (!absenceStatus && hasTimes) {
+    if (/\b(terlambat|tl\s*[1-6]|telat)\b/i.test(combined)) {
+      absenceStatus = 'TERLAMBAT';
+    } else if (/\b(pulang cepat|pulang sebelum|psw|p\s*[1-4])\b/i.test(combined)) {
+      absenceStatus = 'PSW';
+    } else {
+      absenceStatus = 'HADIR';
+    }
+  } else if (!absenceStatus && /\b(hadir|tepat waktu|wfo|wfa|sesuai)\b/i.test(combined)) {
+    absenceStatus = 'HADIR';
+  }
+
+  if (absenceStatus === 'TK' && tkCount === undefined && !hasTimes) {
+    tkCount = 1;
+  }
+
+  const evidenceStatus =
+    rawEvidence || (params.isEvidenceEndpoint && rawStatus ? rawStatus : undefined);
+  const evidenceNote = rawKet && rawKet !== rawStatus ? rawKet : undefined;
+
+  return {
+    ...(absenceStatus ? { absenceStatus } : {}),
+    ...(evidenceStatus ? { evidenceStatus: evidenceStatus.slice(0, 80) } : {}),
+    ...(evidenceNote ? { evidenceNote: evidenceNote.slice(0, 140) } : {}),
+    ...(typeof tkCount === 'number' ? { tkCount } : {}),
+  };
+}
+
 function buildColumnIndices(headers: string[]) {
   const isDeductionCol = (h: string) =>
     h.includes('pot') || h.includes('base') || h.includes('tpp') || h.includes('total');
@@ -1381,14 +1485,40 @@ function buildColumnIndices(headers: string[]) {
         h.includes('waktu') ||
         h.includes('kehadiran'))
   );
+  const idxTk = headers.findIndex(
+    (h) =>
+      h === 'tk' ||
+      h.includes('tanpa keterangan') ||
+      h === 'alpa' ||
+      h.includes('jml tk') ||
+      h.includes('jumlah tk') ||
+      h.includes('tidak hadir')
+  );
+  const idxEvidence = headers.findIndex(
+    (h) =>
+      h.includes('evidence') ||
+      h.includes('bukti') ||
+      h.includes('dokumen') ||
+      h.includes('lampiran') ||
+      h.includes('verif') ||
+      h.includes('persetujuan') ||
+      h.includes('approval')
+  );
+  const idxKeterangan = headers.findIndex(
+    (h) =>
+      h.includes('keterangan') ||
+      h === 'ket' ||
+      h.includes('catatan') ||
+      h.includes('alasan') ||
+      h.includes('deskripsi') ||
+      h.includes('uraian')
+  );
   const idxStatus = headers.findIndex(
     (h) =>
       h === 'status' ||
       h.includes('status kepegawaian') ||
+      h.includes('status presensi') ||
       h.includes('status') ||
-      h.includes('ket') ||
-      h.includes('catatan') ||
-      h.includes('alasan') ||
       h.includes('jenis')
   );
   const idxPotDatang = headers.findIndex((h) => h.includes('pot') && h.includes('datang'));
@@ -1403,6 +1533,9 @@ function buildColumnIndices(headers: string[]) {
     idxIn,
     idxOut,
     idxWaktu,
+    idxTk,
+    idxEvidence,
+    idxKeterangan,
     idxStatus,
     idxPotDatang,
     idxPotPulang,
@@ -1416,8 +1549,21 @@ function buildRowStatusText(
   cols: ReturnType<typeof buildColumnIndices>
 ): string {
   const baseStatus = cols.idxStatus >= 0 ? cells[cols.idxStatus] || '' : '';
+  const ketText = cols.idxKeterangan >= 0 ? cells[cols.idxKeterangan] || '' : '';
+  const evText = cols.idxEvidence >= 0 ? cells[cols.idxEvidence] || '' : '';
+  const tkText = cols.idxTk >= 0 ? cells[cols.idxTk] || '' : '';
+
   const parts: string[] = [];
   if (baseStatus) parts.push(baseStatus);
+  if (tkText && !/^(0|-)$/i.test(tkText)) {
+    parts.push(`TK: ${tkText}`);
+  }
+  if (evText && evText !== baseStatus) {
+    parts.push(`Bukti: ${evText}`);
+  }
+  if (ketText && ketText !== baseStatus && ketText !== evText) {
+    parts.push(ketText);
+  }
   if (cols.idxPotDatang >= 0 && cells[cols.idxPotDatang]) {
     parts.push(`Pot.Datang: ${cells[cols.idxPotDatang]}`);
   }
@@ -1436,8 +1582,18 @@ function parseMatrixCellsForEmployee(params: {
   fallbackIsoDate: string;
   sourceCategory: 'PNS' | 'PPPK';
   sessionDisplayName: string;
+  isEvidenceEndpoint?: boolean;
+  sourceEndpoint?: string;
 }): SihawaParsedDailyRow[] {
-  const { cells, cols, fallbackIsoDate, sourceCategory, sessionDisplayName } = params;
+  const {
+    cells,
+    cols,
+    fallbackIsoDate,
+    sourceCategory,
+    sessionDisplayName,
+    isEvidenceEndpoint,
+    sourceEndpoint,
+  } = params;
   const [effYearStr, effMonthStr] = fallbackIsoDate.split('-');
   const effYear = Number(effYearStr) || new Date().getFullYear();
   const effMonth = Number(effMonthStr) || new Date().getMonth() + 1;
@@ -1456,6 +1612,10 @@ function parseMatrixCellsForEmployee(params: {
   const rowUnit = cols.idxUnit >= 0 ? cells[cols.idxUnit] || '' : '';
   if (!rowNama && !rowNip) return [];
 
+  const summaryTkRaw = cols.idxTk >= 0 ? (cells[cols.idxTk] || '').trim() : '';
+  const summaryTkNumMatch = summaryTkRaw.match(/\b(\d{1,2})\b/);
+  const summaryTkCount = summaryTkNumMatch ? Number(summaryTkNumMatch[1]) : undefined;
+
   const rows: SihawaParsedDailyRow[] = [];
   for (const { colIdx, day } of cols.matrixDayCols) {
     const cellText = (cells[colIdx] || '').trim();
@@ -1469,16 +1629,22 @@ function parseMatrixCellsForEmployee(params: {
       .replace(/\s+/g, ' ')
       .trim();
     const isMeaningfulStatus =
-      /^(tk|alpa|izin|sakit|cuti|dl|dinas|hadir|apel|tl\d?|p\d?|psw|wfo|wfa|ct|cb|cs|tb|i|s|h|a)$/i.test(
+      /^(tk|alpa|alpha|izin|ijin|sakit|cuti|dl|dinas|hadir|apel|tl\d?|p\d?|psw|wfo|wfa|ct|cb|cs|cap|tb|i|s|h|a|tanpa bukti|ditolak)$/i.test(
         cleanedStatus
       ) ||
-      /\b(tanpa keterangan|tidak hadir|izin|sakit|dinas luar|cuti|terlambat|apel)\b/i.test(
+      /\b(tanpa keterangan|tidak hadir|izin|ijin|sakit|dinas luar|cuti|terlambat|apel|tanpa bukti|ditolak|dispensasi|tugas belajar)\b/i.test(
         cleanedStatus
       );
 
     if (!hasTimes && !isMeaningfulStatus) continue;
 
     const isoDate = `${effYear}-${String(effMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const details = classifySihawaRowDetails({
+      inTime: labeled.inTime,
+      outTime: labeled.outTime,
+      rawStatusText: cleanedStatus || (hasTimes ? 'Hadir' : cellText.slice(0, 40)),
+      isEvidenceEndpoint,
+    });
     rows.push({
       nip: rowNip,
       nama: rowNama || sessionDisplayName,
@@ -1489,7 +1655,31 @@ function parseMatrixCellsForEmployee(params: {
       outTime: labeled.outTime,
       statusText: cleanedStatus || (hasTimes ? 'Hadir' : cellText.slice(0, 40)),
       sourceCategory,
+      ...details,
+      ...(sourceEndpoint ? { sourceEndpoint } : {}),
     });
+  }
+
+  if (typeof summaryTkCount === 'number' && summaryTkCount > 0) {
+    if (rows.length > 0) {
+      rows[0].tkCount = Math.max(rows[0].tkCount ?? 0, summaryTkCount);
+    } else {
+      const fallbackDay = Number(fallbackIsoDate.split('-')[2]) || 1;
+      rows.push({
+        nip: rowNip,
+        nama: rowNama || sessionDisplayName,
+        unit: rowUnit,
+        tanggal: fallbackIsoDate,
+        day: fallbackDay,
+        inTime: '',
+        outTime: '',
+        statusText: `TK: ${summaryTkCount} hari`,
+        sourceCategory,
+        absenceStatus: 'TK',
+        tkCount: summaryTkCount,
+        ...(sourceEndpoint ? { sourceEndpoint } : {}),
+      });
+    }
   }
   return rows;
 }
@@ -1502,6 +1692,8 @@ function parseTableRowsGeneric(
     sessionUsername: string;
     sessionDisplayName: string;
     allowPersonalHistoryTable: boolean;
+    isEvidenceEndpoint?: boolean;
+    sourceEndpoint?: string;
   }
 ): {
   rows: SihawaParsedDailyRow[];
@@ -1571,6 +1763,11 @@ function parseTableRowsGeneric(
         h.includes('keluar') ||
         h.includes('presensi') ||
         h.includes('absen') ||
+        h.includes('evidence') ||
+        h.includes('bukti') ||
+        h.includes('keterangan') ||
+        h === 'tk' ||
+        h.includes('tanpa keterangan') ||
         h.includes('check') ||
         h.includes('clock') ||
         h.includes('jam') ||
@@ -1578,7 +1775,19 @@ function parseTableRowsGeneric(
     );
 
     const cols = buildColumnIndices(headers);
-    const { idxNip, idxNama, idxUnit, idxTanggal, idxIn, idxOut, idxWaktu, idxStatus } = cols;
+    const {
+      idxNip,
+      idxNama,
+      idxUnit,
+      idxTanggal,
+      idxIn,
+      idxOut,
+      idxWaktu,
+      idxStatus,
+      idxTk,
+      idxEvidence,
+      idxKeterangan,
+    } = cols;
 
     for (let trIdx = 0; trIdx < trs.length; trIdx++) {
       const trHtml = trs[trIdx][1];
@@ -1603,6 +1812,8 @@ function parseTableRowsGeneric(
           fallbackIsoDate: detectedDateLabel,
           sourceCategory: options.sourceCategory,
           sessionDisplayName: options.sessionDisplayName,
+          isEvidenceEndpoint: options.isEvidenceEndpoint,
+          sourceEndpoint: options.sourceEndpoint,
         });
         if (matrixRows.length > 0) {
           matchedScope = matchedScope || 'DAILY_ALL_UNIT';
@@ -1653,6 +1864,12 @@ function parseTableRowsGeneric(
         }
       }
 
+      const statusTextCombined = buildRowStatusText(cells, cols);
+      const rawStatusOnly = idxStatus >= 0 ? cells[idxStatus] || '' : statusTextCombined;
+      const evCell = idxEvidence >= 0 ? cells[idxEvidence] || '' : '';
+      const ketCell = idxKeterangan >= 0 ? cells[idxKeterangan] || '' : '';
+      const tkCell = idxTk >= 0 ? cells[idxTk] || '' : '';
+
       // Case 1: Multi-employee row (has NIP or employee name)
       if (hasNameOrNipHeader || rowNip.length === 18 || rowNama.length >= 3) {
         const candidateName =
@@ -1667,6 +1884,15 @@ function parseTableRowsGeneric(
           '';
         if (!candidateName && !rowNip) continue;
         matchedScope = matchedScope || 'DAILY_ALL_UNIT';
+        const details = classifySihawaRowDetails({
+          inTime,
+          outTime,
+          rawStatusText: rawStatusOnly || statusTextCombined,
+          evidenceText: evCell,
+          keteranganText: ketCell,
+          tkColText: tkCell,
+          isEvidenceEndpoint: options.isEvidenceEndpoint,
+        });
         rows.push({
           nip: rowNip,
           nama: candidateName || options.sessionDisplayName,
@@ -1675,8 +1901,10 @@ function parseTableRowsGeneric(
           day: dateParsed?.day || fallbackDay,
           inTime,
           outTime,
-          statusText: buildRowStatusText(cells, cols),
+          statusText: statusTextCombined || rawStatusOnly,
           sourceCategory: options.sourceCategory,
+          ...details,
+          ...(options.sourceEndpoint ? { sourceEndpoint: options.sourceEndpoint } : {}),
         });
         continue;
       }
@@ -1693,6 +1921,17 @@ function parseTableRowsGeneric(
           continue;
         }
         matchedScope = 'PERSONAL_HISTORY';
+        const fallbackPersonalStatus =
+          statusTextCombined || (idxStatus >= 0 ? cells[idxStatus] || '' : cells[cells.length - 1] || '');
+        const details = classifySihawaRowDetails({
+          inTime,
+          outTime,
+          rawStatusText: fallbackPersonalStatus,
+          evidenceText: evCell,
+          keteranganText: ketCell,
+          tkColText: tkCell,
+          isEvidenceEndpoint: options.isEvidenceEndpoint,
+        });
         rows.push({
           nip: /^\d{8,18}$/.test(options.sessionUsername) ? options.sessionUsername : '',
           nama: options.sessionDisplayName,
@@ -1701,8 +1940,10 @@ function parseTableRowsGeneric(
           day: dateParsed.day,
           inTime,
           outTime,
-          statusText: idxStatus >= 0 ? cells[idxStatus] || '' : cells[cells.length - 1] || '',
+          statusText: fallbackPersonalStatus,
           sourceCategory: options.sourceCategory,
+          ...details,
+          ...(options.sourceEndpoint ? { sourceEndpoint: options.sourceEndpoint } : {}),
         });
       }
     }
@@ -1719,6 +1960,8 @@ function parseTableRowsGeneric(
         fallbackIsoDate: detectedDateLabel,
         sessionUsername: options.sessionUsername,
         sessionDisplayName: options.sessionDisplayName,
+        isEvidenceEndpoint: options.isEvidenceEndpoint,
+        sourceEndpoint: options.sourceEndpoint,
       });
       if (jsonRows.length > 0) {
         rows.push(...jsonRows);
@@ -1745,6 +1988,8 @@ function parseJsonPresencePayload(
     sessionUsername: string;
     sessionDisplayName: string;
     tableHeaders?: string[];
+    isEvidenceEndpoint?: boolean;
+    sourceEndpoint?: string;
   }
 ): SihawaParsedDailyRow[] {
   const rows: SihawaParsedDailyRow[] = [];
@@ -1806,6 +2051,8 @@ function parseJsonPresencePayload(
           fallbackIsoDate: options.fallbackIsoDate,
           sourceCategory: options.sourceCategory,
           sessionDisplayName: options.sessionDisplayName,
+          isEvidenceEndpoint: options.isEvidenceEndpoint,
+          sourceEndpoint: options.sourceEndpoint,
         });
         rows.push(...matrixRows);
         continue;
@@ -1859,7 +2106,25 @@ function parseJsonPresencePayload(
         }
       }
 
+      const statusText = cols
+        ? buildRowStatusText(cells, cols) || cells[cells.length - 1] || ''
+        : cells[cells.length - 1] || '';
+      const rawStatusOnly =
+        cols && cols.idxStatus >= 0 ? cells[cols.idxStatus] || statusText : statusText;
+      const evCell = cols && cols.idxEvidence >= 0 ? cells[cols.idxEvidence] || '' : '';
+      const ketCell = cols && cols.idxKeterangan >= 0 ? cells[cols.idxKeterangan] || '' : '';
+      const tkCell = cols && cols.idxTk >= 0 ? cells[cols.idxTk] || '' : '';
+
       if (nip || textName || dateParsed) {
+        const details = classifySihawaRowDetails({
+          inTime,
+          outTime,
+          rawStatusText: rawStatusOnly,
+          evidenceText: evCell,
+          keteranganText: ketCell,
+          tkColText: tkCell,
+          isEvidenceEndpoint: options.isEvidenceEndpoint,
+        });
         rows.push({
           nip:
             nip ||
@@ -1873,8 +2138,10 @@ function parseJsonPresencePayload(
           day: dateParsed?.day || fallbackDay,
           inTime,
           outTime,
-          statusText: cols ? buildRowStatusText(cells, cols) || cells[cells.length - 1] || '' : cells[cells.length - 1] || '',
+          statusText,
           sourceCategory: options.sourceCategory,
+          ...details,
+          ...(options.sourceEndpoint ? { sourceEndpoint: options.sourceEndpoint } : {}),
         });
       }
     } else if (item && typeof item === 'object') {
@@ -1965,9 +2232,45 @@ function parseJsonPresencePayload(
       const combinedTimes = extractLabeledInOutTimes(combinedTimeRaw || allJoined);
       const inTime = extractTimeTokens(inTimeRaw)[0] || combinedTimes.inTime;
       const outTime = extractTimeTokens(outTimeRaw)[0] || combinedTimes.outTime;
-      const statusText = strVal(['status', 'keterangan', 'state', 'status_text', 'ket']);
+      const statusTextBase = strVal(['status', 'status_text', 'status_presensi', 'kehadiran', 'state']);
+      const evidenceText = strVal([
+        'evidence',
+        'evidence_status',
+        'bukti',
+        'bukti_dukung',
+        'status_bukti',
+        'verifikasi',
+        'approval_status',
+        'document_status',
+        'file_url',
+      ]);
+      const keteranganText = strVal([
+        'keterangan',
+        'ket',
+        'catatan',
+        'alasan',
+        'note',
+        'description',
+        'reason',
+      ]);
+      const tkColText = strVal(['tk', 'jumlah_tk', 'tk_count', 'tanpa_keterangan', 'alpa']);
+
+      const statusParts = [statusTextBase];
+      if (tkColText && !/^(0|-)$/i.test(tkColText)) statusParts.push(`TK: ${tkColText}`);
+      if (evidenceText && evidenceText !== statusTextBase) statusParts.push(`Bukti: ${evidenceText}`);
+      if (keteranganText && keteranganText !== statusTextBase) statusParts.push(keteranganText);
+      const statusText = statusParts.filter(Boolean).join(' · ');
 
       if (nip || nama || dateParsed) {
+        const details = classifySihawaRowDetails({
+          inTime,
+          outTime,
+          rawStatusText: statusTextBase || keteranganText,
+          evidenceText,
+          keteranganText,
+          tkColText,
+          isEvidenceEndpoint: options.isEvidenceEndpoint,
+        });
         rows.push({
           nip:
             nip ||
@@ -1980,6 +2283,8 @@ function parseJsonPresencePayload(
           outTime,
           statusText,
           sourceCategory: options.sourceCategory,
+          ...details,
+          ...(options.sourceEndpoint ? { sourceEndpoint: options.sourceEndpoint } : {}),
         });
       }
     }
@@ -2152,6 +2457,13 @@ function createOperatorProber(params: {
     );
 
     const domStructure = inspectSihawaDomStructure(html, '#main-content');
+    const isEvidenceEndpoint =
+      res.finalPath.includes('evidence') || target.path.includes('evidence');
+    const sourceEndpoint = target.path;
+    const monthStartIso = `${effYear}-${String(effMonth).padStart(2, '0')}-01`;
+    const monthLastDay = new Date(Date.UTC(effYear, effMonth, 0)).getUTCDate();
+    const monthEndIso = `${effYear}-${String(effMonth).padStart(2, '0')}-${String(monthLastDay).padStart(2, '0')}`;
+
     const scopedHtmlForParsing =
       domStructure.hxSelectMatchedInDom && domStructure.activeHxSelect
         ? extractElementByCssSelector(html, domStructure.activeHxSelect).outerHtml || html
@@ -2163,6 +2475,8 @@ function createOperatorProber(params: {
       sessionUsername: session.username,
       sessionDisplayName: session.displayName,
       allowPersonalHistoryTable: target.allowPersonalHistoryTable,
+      isEvidenceEndpoint,
+      sourceEndpoint,
     });
     if (parsed.rows.length === 0 && scopedHtmlForParsing !== html) {
       parsed = parseTableRowsGeneric(html, {
@@ -2171,6 +2485,8 @@ function createOperatorProber(params: {
         sessionUsername: session.username,
         sessionDisplayName: session.displayName,
         allowPersonalHistoryTable: target.allowPersonalHistoryTable,
+        isEvidenceEndpoint,
+        sourceEndpoint,
       });
     }
 
@@ -2191,12 +2507,22 @@ function createOperatorProber(params: {
           if (lname === 'csrfmiddlewaretoken') {
             params.set(fld.name, fld.value);
           } else if (
-            lname === 'date' ||
-            lname === 'tanggal' ||
-            lname === 'tgl' ||
             lname === 'start_date' ||
-            lname === 'end_date'
+            lname === 'tanggal_awal' ||
+            lname === 'dari' ||
+            lname === 'date_from'
           ) {
+            params.set(fld.name, isEvidenceEndpoint ? monthStartIso : target.dateContext);
+            hasDateOrMonthField = true;
+          } else if (
+            lname === 'end_date' ||
+            lname === 'tanggal_akhir' ||
+            lname === 'sampai' ||
+            lname === 'date_to'
+          ) {
+            params.set(fld.name, isEvidenceEndpoint ? monthEndIso : target.dateContext);
+            hasDateOrMonthField = true;
+          } else if (lname === 'date' || lname === 'tanggal' || lname === 'tgl') {
             params.set(fld.name, target.dateContext);
             hasDateOrMonthField = true;
           } else if (lname === 'month' || lname === 'bulan') {
@@ -2246,6 +2572,8 @@ function createOperatorProber(params: {
             sessionUsername: session.username,
             sessionDisplayName: session.displayName,
             allowPersonalHistoryTable: target.allowPersonalHistoryTable,
+            isEvidenceEndpoint,
+            sourceEndpoint,
           });
           if (formParsed.rows.length > 0) {
             parsed = formParsed;
@@ -2316,7 +2644,27 @@ function createOperatorProber(params: {
           for (const fld of targetForm.fields) {
             const lname = fld.name.toLowerCase();
             if (lname === 'csrfmiddlewaretoken') continue;
-            if (lname === 'date' || lname === 'tanggal' || lname === 'tgl') {
+            if (
+              lname === 'start_date' ||
+              lname === 'tanggal_awal' ||
+              lname === 'dari' ||
+              lname === 'date_from'
+            ) {
+              baseParams.set(
+                fld.name,
+                isEvidenceEndpoint || isMonthlyRoute ? monthStartIso : target.dateContext
+              );
+            } else if (
+              lname === 'end_date' ||
+              lname === 'tanggal_akhir' ||
+              lname === 'sampai' ||
+              lname === 'date_to'
+            ) {
+              baseParams.set(
+                fld.name,
+                isEvidenceEndpoint || isMonthlyRoute ? monthEndIso : target.dateContext
+              );
+            } else if (lname === 'date' || lname === 'tanggal' || lname === 'tgl') {
               baseParams.set(fld.name, target.dateContext);
             } else if (lname === 'month' || lname === 'bulan') {
               baseParams.set(fld.name, String(effMonth));
@@ -2337,8 +2685,10 @@ function createOperatorProber(params: {
           }
         }
 
-        const getPath = `${parsedCandUrl.pathname}?${baseParams.toString()}`;
-        try {
+        const sendAjaxPage = async (pageStart: number, drawNum: number): Promise<HttpRawResponse> => {
+          const pageParams = new URLSearchParams(baseParams);
+          pageParams.set('draw', String(drawNum));
+          pageParams.set('start', String(pageStart));
           const headers: Record<string, string> = {
             'X-Requested-With': 'XMLHttpRequest',
             Referer: `${SIHAWA_ORIGIN}${res.finalPath}`,
@@ -2350,14 +2700,12 @@ function createOperatorProber(params: {
           if (pageCsrf) {
             headers['X-CSRFToken'] = pageCsrf;
           }
-
-          let ajaxRes: HttpRawResponse;
           if (candidate.method === 'POST') {
-            const postParams = new URLSearchParams(baseParams);
+            const postParams = new URLSearchParams(pageParams);
             if (pageCsrf) postParams.set('csrfmiddlewaretoken', pageCsrf);
             headers['Content-Type'] = 'application/x-www-form-urlencoded';
             headers.Origin = SIHAWA_ORIGIN;
-            ajaxRes = await requestSihawaPath(parsedCandUrl.pathname, {
+            return requestSihawaPath(parsedCandUrl.pathname, {
               method: 'POST',
               cookies: session.cookies,
               body: postParams.toString(),
@@ -2366,32 +2714,73 @@ function createOperatorProber(params: {
               timeoutMs: 9_000,
               maxAttempts: 1,
             });
-          } else {
-            ajaxRes = await requestSihawaPath(getPath, {
-              method: 'GET',
-              cookies: session.cookies,
-              headers,
-              maxRedirects: 1,
-              timeoutMs: 9_000,
-              maxAttempts: 1,
-            });
           }
+          return requestSihawaPath(`${parsedCandUrl.pathname}?${pageParams.toString()}`, {
+            method: 'GET',
+            cookies: session.cookies,
+            headers,
+            maxRedirects: 1,
+            timeoutMs: 9_000,
+            maxAttempts: 1,
+          });
+        };
 
+        const getPath = `${parsedCandUrl.pathname}?${baseParams.toString()}`;
+        try {
+          const ajaxRes = await sendAjaxPage(0, 1);
           const ajaxBody = ajaxRes.body.toString('utf8').trim();
           const ajaxCt = String(ajaxRes.headers['content-type'] || '').split(';')[0];
           if (ajaxBody.startsWith('{') || ajaxBody.startsWith('[')) {
-            const jsonRows = parseJsonPresencePayload(ajaxBody, {
+            const combinedJsonRows = parseJsonPresencePayload(ajaxBody, {
               sourceCategory: target.sourceCategory,
               fallbackIsoDate: target.dateContext,
               sessionUsername: session.username,
               sessionDisplayName: session.displayName,
               tableHeaders: allTableHeaders,
+              isEvidenceEndpoint,
+              sourceEndpoint,
             });
-            if (jsonRows.length > 0) {
+            // Handle paginated DataTables server-side responses if total > first page count
+            try {
+              const metaObj = JSON.parse(ajaxBody) as {
+                recordsFiltered?: number;
+                recordsTotal?: number;
+              };
+              const totalCount = Number(metaObj?.recordsFiltered ?? metaObj?.recordsTotal ?? 0);
+              let fetchedSoFar = combinedJsonRows.length;
+              let drawSeq = 2;
+              while (
+                fetchedSoFar > 0 &&
+                totalCount > fetchedSoFar &&
+                drawSeq <= 5 &&
+                Date.now() < probeDeadlineMs
+              ) {
+                const nextRes = await sendAjaxPage(fetchedSoFar, drawSeq);
+                const nextBody = nextRes.body.toString('utf8').trim();
+                if (!nextBody.startsWith('{') && !nextBody.startsWith('[')) break;
+                const nextRows = parseJsonPresencePayload(nextBody, {
+                  sourceCategory: target.sourceCategory,
+                  fallbackIsoDate: target.dateContext,
+                  sessionUsername: session.username,
+                  sessionDisplayName: session.displayName,
+                  tableHeaders: allTableHeaders,
+                  isEvidenceEndpoint,
+                  sourceEndpoint,
+                });
+                if (nextRows.length === 0) break;
+                combinedJsonRows.push(...nextRows);
+                fetchedSoFar += nextRows.length;
+                drawSeq += 1;
+              }
+            } catch {
+              // ignore pagination meta parse error
+            }
+
+            if (combinedJsonRows.length > 0) {
               parsed = {
                 ...parsed,
-                rows: jsonRows,
-                matchedScope: jsonRows.length > 1 ? 'DAILY_ALL_UNIT' : 'PERSONAL_HISTORY',
+                rows: combinedJsonRows,
+                matchedScope: combinedJsonRows.length > 1 ? 'DAILY_ALL_UNIT' : 'PERSONAL_HISTORY',
               };
               break;
             }
@@ -2408,6 +2797,8 @@ function createOperatorProber(params: {
               sessionUsername: session.username,
               sessionDisplayName: session.displayName,
               allowPersonalHistoryTable: target.allowPersonalHistoryTable,
+              isEvidenceEndpoint,
+              sourceEndpoint,
             });
             if (fragParsed.rows.length > 0) {
               parsed = fragParsed;
@@ -2472,6 +2863,99 @@ function createOperatorProber(params: {
   };
 
   return { probeSingleTarget, state };
+}
+
+function mergeRowMetadata(target: SihawaParsedDailyRow, incoming: SihawaParsedDailyRow): void {
+  if (!target.unit && incoming.unit) target.unit = incoming.unit;
+  if (!target.tanggal && incoming.tanggal) {
+    target.tanggal = incoming.tanggal;
+    target.day = incoming.day || target.day;
+  }
+  if (typeof incoming.tkCount === 'number') {
+    target.tkCount = Math.max(target.tkCount ?? 0, incoming.tkCount);
+  }
+  if (incoming.evidenceStatus) {
+    target.evidenceStatus =
+      target.evidenceStatus && target.evidenceStatus !== incoming.evidenceStatus
+        ? `${target.evidenceStatus} · ${incoming.evidenceStatus}`
+        : incoming.evidenceStatus;
+  }
+  if (incoming.evidenceNote) {
+    target.evidenceNote =
+      target.evidenceNote && target.evidenceNote !== incoming.evidenceNote
+        ? `${target.evidenceNote} · ${incoming.evidenceNote}`
+        : incoming.evidenceNote;
+  }
+  if (incoming.absenceStatus) {
+    if (!target.absenceStatus || target.absenceStatus === 'NONE' || target.absenceStatus === 'LIBUR') {
+      target.absenceStatus = incoming.absenceStatus;
+    } else if (
+      incoming.absenceStatus === 'TK' &&
+      !['CUTI', 'SAKIT', 'IZIN', 'DL', 'TB'].includes(target.absenceStatus) &&
+      !target.inTime &&
+      !target.outTime
+    ) {
+      target.absenceStatus = 'TK';
+    } else if (['CUTI', 'SAKIT', 'IZIN', 'DL', 'TB'].includes(incoming.absenceStatus)) {
+      // Valid approved leave/evidence supersedes raw TK status
+      target.absenceStatus = incoming.absenceStatus;
+    }
+  }
+  if (incoming.statusText && incoming.statusText !== target.statusText) {
+    if (!target.statusText) {
+      target.statusText = incoming.statusText;
+    } else if (!target.statusText.toLowerCase().includes(incoming.statusText.toLowerCase())) {
+      target.statusText = `${target.statusText} · ${incoming.statusText}`.slice(0, 260);
+    }
+  }
+  if (incoming.sourceEndpoint && incoming.sourceEndpoint !== target.sourceEndpoint) {
+    target.sourceEndpoint = target.sourceEndpoint
+      ? `${target.sourceEndpoint}, ${incoming.sourceEndpoint}`
+      : incoming.sourceEndpoint;
+  }
+}
+
+function deduplicateAndEnrichRows(rows: SihawaParsedDailyRow[]): SihawaParsedDailyRow[] {
+  const merged: SihawaParsedDailyRow[] = [];
+  const exactMap = new Map<string, number>();
+  const dayMap = new Map<string, number>();
+
+  for (const row of rows) {
+    const clone: SihawaParsedDailyRow = { ...row };
+    const dayKey = `${clone.nip}|${clone.nama}|${clone.tanggal}`;
+    const exactKey = `${dayKey}|${clone.inTime}|${clone.outTime}`;
+
+    const exactIdx = exactMap.get(exactKey);
+    if (exactIdx !== undefined) {
+      mergeRowMetadata(merged[exactIdx], clone);
+      continue;
+    }
+
+    const dayIdx = dayMap.get(dayKey);
+    if (dayIdx !== undefined) {
+      const existing = merged[dayIdx];
+      if (!clone.inTime && !clone.outTime) {
+        mergeRowMetadata(existing, clone);
+        continue;
+      }
+      if (!existing.inTime && !existing.outTime) {
+        existing.inTime = clone.inTime;
+        existing.outTime = clone.outTime;
+        mergeRowMetadata(existing, clone);
+        exactMap.set(exactKey, dayIdx);
+        continue;
+      }
+    }
+
+    const newIdx = merged.length;
+    merged.push(clone);
+    exactMap.set(exactKey, newIdx);
+    if (!dayMap.has(dayKey)) {
+      dayMap.set(dayKey, newIdx);
+    }
+  }
+
+  return merged;
 }
 
 export async function fetchSihawaOperatorDailyPresence(
@@ -2547,6 +3031,41 @@ export async function fetchSihawaOperatorDailyPresence(
     availablePathsSet.size === 0 ||
     Array.from(availablePathsSet).some((p) => p.includes(`daily-presence/${cat}`)) ||
     !Array.from(availablePathsSet).some((p) => p.includes('daily-presence/'));
+
+  // Mode khusus: tarik detail bukti dukung & TK dari /presence/history-evidence-presence/
+  if (syncMode === 'HISTORY_EVIDENCE') {
+    const evTargets: ProbeTarget[] = [
+      {
+        path: `/presence/history-evidence-presence/?year=${effYear}&month=${effMonth}&division=1`,
+        sourceCategory: categoriesToFetch[0],
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      },
+      {
+        path: `/presence/history-evidence-presence/?month=${effMonth}&year=${effYear}`,
+        sourceCategory: categoriesToFetch[0],
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      },
+      {
+        path: '/presence/history-evidence-presence/',
+        sourceCategory: categoriesToFetch[0],
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      },
+    ];
+    await runBatch(evTargets);
+
+    if (allRows.length === 0 && Date.now() < probeDeadlineMs) {
+      const catTargets: ProbeTarget[] = categoriesToFetch.map((cat) => ({
+        path: `/presence/history-evidence-presence/?category=${cat}&year=${effYear}&month=${effMonth}&division=1`,
+        sourceCategory: cat,
+        allowPersonalHistoryTable: true,
+        dateContext: effectiveDate,
+      }));
+      await runBatch(catTargets);
+    }
+  }
 
   // Execute mode-specific parallel batches with fast early exit
   if (
@@ -2629,10 +3148,10 @@ export async function fetchSihawaOperatorDailyPresence(
   if (
     syncMode === 'HISTORY_CURRENT' ||
     syncMode === 'HISTORY_PREVIOUS' ||
-    (syncMode === 'AUTO' && allRows.length === 0 && Date.now() < probeDeadlineMs)
+    (syncMode === 'AUTO' && (allRows.length === 0 || hasMenu('history-evidence-presence')) && Date.now() < probeDeadlineMs)
   ) {
     const historyBatch: ProbeTarget[] = [];
-    if (syncMode !== 'HISTORY_PREVIOUS') {
+    if (syncMode !== 'HISTORY_PREVIOUS' && (syncMode !== 'AUTO' || allRows.length === 0)) {
       historyBatch.push({
         path: `/presence/history-presence/?year=${effYear}&month=${effMonth}&division=1`,
         sourceCategory: categoriesToFetch[0],
@@ -2656,9 +3175,13 @@ export async function fetchSihawaOperatorDailyPresence(
         });
       }
     }
-    if (syncMode === 'HISTORY_PREVIOUS' || syncMode === 'AUTO') {
+    if (
+      syncMode === 'HISTORY_PREVIOUS' ||
+      syncMode === 'HISTORY_CURRENT' ||
+      syncMode === 'AUTO'
+    ) {
       historyBatch.push({
-        path: '/presence/history-evidence-presence/',
+        path: `/presence/history-evidence-presence/?year=${effYear}&month=${effMonth}&division=1`,
         sourceCategory: categoriesToFetch[0],
         allowPersonalHistoryTable: true,
         dateContext: effectiveDate,
@@ -2672,16 +3195,8 @@ export async function fetchSihawaOperatorDailyPresence(
     throw new Error('Sesi SIHAWA kedaluwarsa di server SIHAWA. Silakan login ulang.');
   }
 
-  // Deduplicate identical rows (nip + nama + tanggal + inTime + outTime)
-  const deduped: SihawaParsedDailyRow[] = [];
-  const seenKeys = new Set<string>();
-  for (const r of allRows) {
-    const key = `${r.nip}|${r.nama}|${r.tanggal}|${r.inTime}|${r.outTime}`;
-    if (!seenKeys.has(key)) {
-      seenKeys.add(key);
-      deduped.push(r);
-    }
-  }
+  // Deduplicate & merge TK / evidence metadata across endpoints for identical (nip, nama, tanggal)
+  const deduped = deduplicateAndEnrichRows(allRows);
 
   let notice: string | undefined;
   if (deduped.length === 0) {
@@ -2798,7 +3313,7 @@ export async function fetchSihawaOperatorMonthlyPresence(
     Array.from(availablePathsSet).some((p) => p.includes(`daily-presence/${cat}`)) ||
     !Array.from(availablePathsSet).some((p) => p.includes('daily-presence/'));
 
-  // Phase 1: Probe dedicated monthly / matrix / rekap endpoints first (can return entire month in 1-2 requests)
+  // Phase 1: Probe dedicated monthly / matrix / rekap / evidence endpoints first
   const monthlyTargets: ProbeTarget[] = [];
   if (hasMenu('monthly-presence-tpp')) {
     monthlyTargets.push({
@@ -2819,6 +3334,14 @@ export async function fetchSihawaOperatorMonthlyPresence(
   if (hasMenu('history-presence')) {
     monthlyTargets.push({
       path: `/presence/history-presence/?year=${safeYear}&month=${safeMonth}&division=1`,
+      sourceCategory: categoriesToFetch[0],
+      allowPersonalHistoryTable: true,
+      dateContext: anchorIso,
+    });
+  }
+  if (hasMenu('history-evidence-presence')) {
+    monthlyTargets.push({
+      path: `/presence/history-evidence-presence/?year=${safeYear}&month=${safeMonth}&division=1`,
       sourceCategory: categoriesToFetch[0],
       allowPersonalHistoryTable: true,
       dateContext: anchorIso,
@@ -2912,15 +3435,7 @@ export async function fetchSihawaOperatorMonthlyPresence(
     throw new Error('Sesi SIHAWA kedaluwarsa di server SIHAWA. Silakan login ulang.');
   }
 
-  const deduped: SihawaParsedDailyRow[] = [];
-  const seenKeys = new Set<string>();
-  for (const r of allRows) {
-    const key = `${r.nip}|${r.nama}|${r.tanggal}|${r.inTime}|${r.outTime}`;
-    if (!seenKeys.has(key)) {
-      seenKeys.add(key);
-      deduped.push(r);
-    }
-  }
+  const deduped = deduplicateAndEnrichRows(allRows);
 
   deduped.sort((a, b) => {
     const nameCmp = a.nama.localeCompare(b.nama, 'id');

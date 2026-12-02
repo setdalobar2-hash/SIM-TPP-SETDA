@@ -25,7 +25,12 @@ import {
 import type { SihawaDashboardPayload } from '../types/sihawa';
 import { SETDA_UNITS } from '../data/regulasiData';
 import { formatRupiah } from '../utils/tppCalculator';
-import { aggregateAttendancePenalties, getMonthCalendar } from '../utils/attendanceCalculator';
+import {
+  aggregateAttendancePenalties,
+  areDailyLogsEqual,
+  generateSampleMonthlyLogsFromPenalties,
+  getMonthCalendar,
+} from '../utils/attendanceCalculator';
 import { exportRekapitulasiPDF, exportSptjmPDF } from '../utils/exportReports';
 import { fetchSihawaDashboardApi } from '../services/sihawaApi';
 import { EmployeeEditModal } from './EmployeeEditModal';
@@ -39,11 +44,11 @@ interface PrintableValidationFormViewProps {
   onUpdateBkpsdmStatus: (status: 'SESUAI' | 'TIDAK_SESUAI' | 'MENUNGGU') => void;
   onSyncFromCalculator: () => void;
   onNavigate: (tab: ActiveTab) => void;
+  isLoadingData?: boolean;
 }
 
 const TRACKED_PENALTY_KEYS: Array<keyof AttendancePenalties> = [
   'tk',
-  'apel',
   'tl1',
   'tl2',
   'tl3',
@@ -74,8 +79,9 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
   onUpdateBkpsdmStatus,
   onSyncFromCalculator,
   onNavigate,
+  isLoadingData = false,
 }) => {
-  const [sheetScope, setSheetScope] = useState<'ALL' | 'PNS' | 'PPPK'>('ALL');
+  const [sheetScope, setSheetScope] = useState<'SEPARATE' | 'ALL' | 'PNS' | 'PPPK'>('SEPARATE');
   const [unitFilter, setUnitFilter] = useState<string>('ALL');
   const [showEditMenu, setShowEditMenu] = useState(true);
   const [editingEmp, setEditingEmp] = useState<EmployeeRecord | null | 'NEW'>(null);
@@ -122,7 +128,12 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
       const hasDiff = TRACKED_PENALTY_KEYS.some(
         (key) => calcPenalties[key] !== emp.penalties[key]
       );
-      if (hasDiff) drifted += 1;
+      if (hasDiff) {
+        const baselineSample = generateSampleMonthlyLogsFromPenalties(emp.penalties, calendar);
+        if (!areDailyLogsEqual(daysMap, baselineSample)) {
+          drifted += 1;
+        }
+      }
     }
     return drifted;
   }, [period]);
@@ -133,16 +144,41 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
   }, [calculated, unitFilter]);
 
   const sheetsToRender = useMemo(() => {
-    const out: Array<{ key: 'PNS' | 'PPPK'; label: string; rows: CalculatedEmployeeTPP[] }> = [];
-    if (sheetScope === 'ALL' || sheetScope === 'PNS') {
+    const out: Array<{ key: 'ALL' | 'PNS' | 'PPPK'; label: string; rows: CalculatedEmployeeTPP[] }> = [];
+    if (sheetScope === 'SEPARATE') {
+      const pnsRows = unitFilteredRows.filter((e) => e.kategori !== 'PPPK');
+      const pppkRows = unitFilteredRows.filter((e) => e.kategori === 'PPPK');
+      if (pnsRows.length > 0 || pppkRows.length === 0) {
+        out.push({
+          key: 'PNS',
+          label: `PNS & CPNS (${pnsRows.length} ASN)`,
+          rows: pnsRows,
+        });
+      }
+      if (pppkRows.length > 0) {
+        out.push({
+          key: 'PPPK',
+          label: `PPPK (${pppkRows.length} ASN)`,
+          rows: pppkRows,
+        });
+      }
+    } else if (sheetScope === 'ALL') {
+      out.push({
+        key: 'ALL',
+        label:
+          period.id === '2026-10'
+            ? `PNS, CPNS & PPPK (${unitFilteredRows.length} ASN)`
+            : `PNS, CPNS & PPPK - Urutan Pemetaan (${unitFilteredRows.length} ASN)`,
+        rows: unitFilteredRows,
+      });
+    } else if (sheetScope === 'PNS') {
       const pnsRows = unitFilteredRows.filter((e) => e.kategori !== 'PPPK');
       out.push({
         key: 'PNS',
         label: `PNS & CPNS (${pnsRows.length} ASN)`,
         rows: pnsRows,
       });
-    }
-    if (sheetScope === 'ALL' || sheetScope === 'PPPK') {
+    } else if (sheetScope === 'PPPK') {
       const pppkRows = unitFilteredRows.filter((e) => e.kategori === 'PPPK');
       out.push({
         key: 'PPPK',
@@ -340,12 +376,15 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
             <select
               aria-label="Pilih Lembar Cetak"
               value={sheetScope}
-              onChange={(e) => setSheetScope(e.target.value as 'ALL' | 'PNS' | 'PPPK')}
+              onChange={(e) =>
+                setSheetScope(e.target.value as 'SEPARATE' | 'ALL' | 'PNS' | 'PPPK')
+              }
               className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800"
             >
-              <option value="ALL">Lengkap (PNS/CPNS + PPPK)</option>
+              <option value="SEPARATE">2 Lembar Resmi (PNS/CPNS + PPPK)</option>
               <option value="PNS">Lembar PNS &amp; CPNS</option>
               <option value="PPPK">Lembar PPPK</option>
+              <option value="ALL">Gabungan 1 Tabel (Semua ASN)</option>
             </select>
 
             <label className="font-semibold text-slate-700 ml-1">Unit:</label>
@@ -544,7 +583,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                 sheetIdx > 0 ? 'print-page-break' : ''
               }`}
             >
-              <div className="print-canvas min-w-[1460px] p-4 sm:p-5 text-black font-sans">
+              <div className="print-canvas min-w-[2600px] p-4 sm:p-5 text-black font-sans">
                 {/* Kop Surat Resmi Setda Lombok Barat */}
                 <div className="relative flex items-center justify-center pb-2 border-b-[3px] border-double border-black">
                   <img
@@ -574,7 +613,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                 </div>
 
                 {/* Sub-header Perangkat Daerah, Bulan & Lembar */}
-                <div className="flex items-end justify-between text-[9.5px] font-bold pb-1.5 leading-snug">
+                <div className="flex items-end justify-between text-[10.5px] print:text-[9.5px] font-bold pb-1.5 leading-snug">
                   <div>
                     <p>
                       PERANGKAT DAERAH : SEKRETARIAT DAERAH
@@ -586,23 +625,30 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                 </div>
 
                 {/* Tabel Resmi 50 Kolom (Indeks 1..74 sesuai Form Validasi Setda, ukuran Legal agar NIP memanjang 1 baris) */}
-                <table className="print-table w-full border-collapse border border-black text-[7.5px] leading-[1.15]">
+                <table className="print-table w-full border-collapse border border-black text-[10.5px] leading-snug">
                   <thead>
                     {/* Row 1 */}
-                    <tr className="font-bold text-center">
-                      <th rowSpan={3} className="border border-black px-1 py-1 w-6">
+                    <tr className="font-bold text-center bg-slate-50 print:bg-white">
+                      <th
+                        rowSpan={3}
+                        className="border border-black px-1.5 py-1 w-[40px] min-w-[40px] bg-slate-100 print:bg-white md:sticky md:left-0 md:z-20 print:static"
+                      >
                         NO
                       </th>
-                      <th rowSpan={3} colSpan={2} className="border border-black px-1 py-1">
+                      <th
+                        rowSpan={3}
+                        colSpan={2}
+                        className="border border-black px-2 py-1 bg-slate-100 print:bg-white md:sticky md:left-[40px] md:z-20 md:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.16)] print:static print:shadow-none"
+                      >
                         NAMA/NIP
                       </th>
-                      <th rowSpan={3} className="border border-black px-1 py-1 w-8">
+                      <th rowSpan={3} className="border border-black px-1.5 py-1 w-11">
                         GOL.
                       </th>
-                      <th rowSpan={3} className="border border-black px-1 py-1 min-w-[115px]">
+                      <th rowSpan={3} className="border border-black px-2 py-1 min-w-[215px]">
                         JABATAN
                       </th>
-                      <th rowSpan={3} className="border border-black px-1 py-1 w-6">
+                      <th rowSpan={3} className="border border-black px-1.5 py-1 w-9">
                         KLS
                       </th>
                       <th rowSpan={3} className="border border-black px-1 py-1 w-14">
@@ -635,7 +681,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                         <br />
                         PROD.
                       </th>
-                      <th rowSpan={3} className="border border-black px-1 py-1 w-11">
+                      <th rowSpan={3} className="border border-black px-1 py-1 w-11 bg-[#f3e8ff]">
                         POT.
                         <br />
                         100%
@@ -645,7 +691,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                         <br />
                         TPP
                       </th>
-                      <th rowSpan={3} className="border border-black px-1 py-1 w-12">
+                      <th rowSpan={3} className="border border-black px-1 py-1 w-12 bg-[#fef9c3]">
                         TOTAL
                         <br />
                         POT.
@@ -702,10 +748,10 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       >
                         KEPATUHAN
                       </th>
-                      <th rowSpan={2} className="border border-black px-1 py-1 bg-[#67e8f9] w-14">
+                      <th rowSpan={2} className="border border-black px-1 py-1 bg-[#00b0f0] w-14">
                         DEFINITIF
                       </th>
-                      <th colSpan={7} className="border border-black px-1 py-0.5 bg-[#67e8f9]">
+                      <th colSpan={7} className="border border-black px-1 py-0.5 bg-[#00b0f0]">
                         PLT/PLH
                       </th>
                       <th rowSpan={2} className="border border-black px-1 py-1 w-14">
@@ -731,108 +777,104 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                     </tr>
 
                     {/* Row 3 */}
-                    <tr className="font-bold text-center text-[6.8px]">
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
+                    <tr className="font-bold text-center text-[9px]">
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                         &gt;12
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#dc2626] text-white w-4">
+                      <th className="border border-black px-1 py-1 bg-[#0f172a] text-white w-7">
                         TK
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#ea580c] text-white w-4">
-                        T<br />M<br />K<br />C
+                      <th className="border border-black px-1 py-1 bg-[#dc2626] text-white w-8">
+                        TMKC
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] text-black w-4">
-                        AP
-                        <br />
-                        EL
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8">
+                        APEL
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TL
-                        <br />1
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TL1
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TL
-                        <br />2
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TL2
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TL
-                        <br />3
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TL3
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TL
-                        <br />4
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TL4
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TL
-                        <br />5
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TL5
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TL
-                        <br />6
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TL6
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
                         P1
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
                         P2
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
                         P3
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
                         P4
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#fde047] text-black w-4">
-                        NO
-                        <br />
-                        NE
+                      <th className="border border-black px-1 py-1 bg-[#fde047] text-black w-9">
+                        NONE
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                         TU
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        LH
-                        <br />K
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        LHK
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        SR
-                        <br />T
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        SRT
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-4">
-                        TP
-                        <br />T
+                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                        TPT
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-9">
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] w-11">
                         KIN
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-7">
-                        POT
-                        <br />%
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] w-9">
+                        POT %
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-20">
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] min-w-[130px]">
                         JAB PLT
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-12">
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] min-w-[80px]">
                         TPP PLT
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-11">
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] min-w-[75px]">
                         20%
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-10">
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] min-w-[70px]">
                         POT PLT
                       </th>
-                      <th className="border border-black px-0.5 py-0.5 bg-[#67e8f9] w-12">
+                      <th className="border border-black px-1 py-1 bg-[#00b0f0] min-w-[80px]">
                         BERSIH
                       </th>
                     </tr>
 
                     {/* Row 4: Indeks Kolom Resmi 1..74 */}
-                    <tr className="text-center font-semibold text-[6.8px] bg-white">
-                      {COL_INDICES.map((colIdx) => (
-                        <th key={colIdx} className="border border-black px-0.5 py-0.5">
-                          {colIdx}
-                        </th>
-                      ))}
+                    <tr className="text-center font-semibold text-[9px] bg-slate-50 print:bg-white">
+                      {COL_INDICES.map((colIdx, colPos) => {
+                        const stickyClass =
+                          colPos === 0
+                            ? 'bg-slate-100 print:bg-white md:sticky md:left-0 md:z-20 print:static'
+                            : colPos === 1
+                              ? 'bg-slate-100 print:bg-white md:sticky md:left-[40px] md:z-20 print:static'
+                              : colPos === 2
+                                ? 'bg-slate-100 print:bg-white md:sticky md:left-[260px] md:z-20 md:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.16)] print:static print:shadow-none'
+                                : '';
+                        return (
+                          <th key={colIdx} className={`border border-black px-1 py-0.5 ${stickyClass}`}>
+                            {colIdx}
+                          </th>
+                        );
+                      })}
                     </tr>
                   </thead>
 
@@ -843,25 +885,30 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                           colSpan={showEditMenu ? 51 : 50}
                           className="border border-black py-8 text-center text-xs"
                         >
-                          Tidak ada data ASN untuk filter ini.
+                          {isLoadingData
+                            ? 'Memuat data Form Validasi Siap Cetak dari database...'
+                            : 'Tidak ada data ASN untuk filter ini.'}
                         </td>
                       </tr>
                     ) : (
                       sheet.rows.map((e, i) => (
-                        <tr key={e.id} className="hover:bg-sky-50/40">
-                          <td className="border border-black px-1 py-0.5 text-center tabular-nums">
+                        <tr
+                          key={e.id}
+                          className="group odd:bg-white even:bg-slate-50/75 hover:bg-sky-50/80 print:even:bg-white"
+                        >
+                          <td className="border border-black px-1.5 py-1 text-center tabular-nums w-[40px] min-w-[40px] bg-white group-even:bg-slate-50 group-hover:bg-sky-50 print:bg-white md:sticky md:left-0 md:z-10 print:static">
                             {i + 1}
                           </td>
-                          <td className="border border-black px-1 py-0.5 min-w-[120px] font-medium">
+                          <td className="border border-black px-2 py-1 w-[220px] min-w-[220px] font-semibold bg-white group-even:bg-slate-50 group-hover:bg-sky-50 print:bg-white md:sticky md:left-[40px] md:z-10 print:static">
                             {e.nama}
                           </td>
-                          <td className="border border-black px-1.5 py-0.5 text-center font-mono tabular-nums whitespace-nowrap min-w-[108px]">
+                          <td className="border border-black px-2 py-1 text-center font-mono tabular-nums whitespace-nowrap w-[148px] min-w-[148px] bg-white group-even:bg-slate-50 group-hover:bg-sky-50 print:bg-white md:sticky md:left-[260px] md:z-10 md:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)] print:static print:shadow-none">
                             {e.nip}
                           </td>
-                          <td className="border border-black px-1 py-0.5 text-center">
+                          <td className="border border-black px-1.5 py-1 text-center whitespace-nowrap">
                             {e.golongan}
                           </td>
-                          <td className="border border-black px-1 py-0.5">{e.jabatan}</td>
+                          <td className="border border-black px-2 py-1 min-w-[215px]">{e.jabatan}</td>
                           <td className="border border-black px-1 py-0.5 text-center tabular-nums">
                             {e.kelasJabatan}
                           </td>
@@ -960,7 +1007,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                             {e.plt ? e.plt.skpPlt : ''}
                           </td>
                           <td className="border border-black px-0.5 py-0.5 text-center tabular-nums">
-                            {e.plt && e.plt.potPltPersen > 0 ? `${e.plt.potPltPersen}%` : ''}
+                            {e.plt ? (e.plt.potPltPersen > 0 ? `${e.plt.potPltPersen}%` : '-') : ''}
                           </td>
                           <td className="border border-black px-1 py-0.5">
                             {e.plt ? e.plt.jabatanPlt : ''}
@@ -1032,7 +1079,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
 
                   {sheet.rows.length > 0 && (
                     <tfoot>
-                      <tr className="font-bold bg-slate-50">
+                      <tr className="font-bold bg-white">
                         <td colSpan={6} className="border border-black px-2 py-1 text-center">
                           JUMLAH KESELURUHAN
                         </td>
@@ -1141,7 +1188,9 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                           <p>BKPSDM KAB. LOMBOK BARAT,</p>
                         </div>
                         {period.signatories.verifikatorNama &&
-                          period.signatories.verifikatorNama !== 'VERIFIKATOR BKPSDM' && (
+                          period.signatories.verifikatorNama !== 'VERIFIKATOR BKPSDM' &&
+                          period.signatories.verifikatorNama !==
+                            'Tim Verifikator BKPSDM Kab. Lombok Barat' && (
                             <div className="pt-6">
                               <p className="font-bold">{period.signatories.verifikatorNama}</p>
                               {period.signatories.verifikatorNip && (

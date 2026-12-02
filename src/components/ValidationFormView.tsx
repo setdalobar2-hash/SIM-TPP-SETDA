@@ -29,15 +29,23 @@ import {
   SETDA_UNITS,
   classifyJabatanCategory,
 } from '../data/regulasiData';
+import {
+  isMatchesOktober2026Official,
+  isMatchesPemetaanOrder,
+} from '../data/setdaOktober2026';
 import { formatRupiah } from '../utils/tppCalculator';
-import { aggregateAttendancePenalties, getMonthCalendar } from '../utils/attendanceCalculator';
+import {
+  aggregateAttendancePenalties,
+  areDailyLogsEqual,
+  generateSampleMonthlyLogsFromPenalties,
+  getMonthCalendar,
+} from '../utils/attendanceCalculator';
 import { exportRekapitulasiPDF } from '../utils/exportReports';
 import { fetchSihawaDashboardApi } from '../services/sihawaApi';
 import { EmployeeEditModal } from './EmployeeEditModal';
 
 const TRACKED_PENALTY_KEYS: Array<keyof AttendancePenalties> = [
   'tk',
-  'apel',
   'tl1',
   'tl2',
   'tl3',
@@ -66,8 +74,11 @@ interface ValidationFormViewProps {
   onSaveEmployee: (record: EmployeeRecord) => void;
   onDeleteEmployee: (id: string) => void;
   onSyncFromCalculator: () => void;
+  onApplyPemetaanRoster?: () => void;
+  onRestoreOktoberOfficial?: () => void;
   onUpdateBkpsdmStatus: (status: 'SESUAI' | 'TIDAK_SESUAI' | 'MENUNGGU') => void;
   onNavigate: (tab: ActiveTab) => void;
+  isLoadingData?: boolean;
 }
 
 export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
@@ -77,10 +88,18 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
   onSaveEmployee,
   onDeleteEmployee,
   onSyncFromCalculator,
+  onApplyPemetaanRoster,
+  onRestoreOktoberOfficial,
   onUpdateBkpsdmStatus,
   onNavigate,
+  isLoadingData = false,
 }) => {
   const [sheetTab, setSheetTab] = useState<'PNS' | 'PPPK' | 'ALL'>('PNS');
+  const matchesPemetaan = useMemo(() => isMatchesPemetaanOrder(period.employees), [period.employees]);
+  const matchesOktoberOfficial = useMemo(
+    () => isMatchesOktober2026Official(period.employees),
+    [period.employees]
+  );
   const [viewMode, setViewMode] = useState<'RINCI' | 'RINGKAS'>('RINCI');
   const [unitFilter, setUnitFilter] = useState<string>('ALL');
   const [jabatanCatFilter, setJabatanCatFilter] = useState<'ALL' | JabatanCategory>('ALL');
@@ -126,7 +145,10 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
         (key) => calcPenalties[key] !== emp.penalties[key]
       );
       if (hasDiff) {
-        driftedIds.add(emp.id);
+        const baselineSample = generateSampleMonthlyLogsFromPenalties(emp.penalties, calendar);
+        if (!areDailyLogsEqual(daysMap, baselineSample)) {
+          driftedIds.add(emp.id);
+        }
       }
     }
 
@@ -162,7 +184,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
     await exportRekapitulasiPDF(
       period,
       filtered,
-      sheetTab,
+      sheetTab === 'ALL' ? 'SEPARATE' : sheetTab,
       unitFilter === 'ALL' ? undefined : unitFilter
     );
     setSyncNotice('File PDF Form Validasi Setda ukuran Legal resmi berhasil diunduh.');
@@ -405,6 +427,17 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
             <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100">
               <button
                 type="button"
+                onClick={() => setSheetTab('ALL')}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  sheetTab === 'ALL'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {period.id === '2026-10' ? 'Semua ASN' : 'Semua ASN · Pemetaan'} ({calculated.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => setSheetTab('PNS')}
                 className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   sheetTab === 'PNS'
@@ -425,18 +458,53 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
               >
                 Lembar PPPK ({pppkCount})
               </button>
+            </div>
+            {onRestoreOktoberOfficial && (
               <button
                 type="button"
-                onClick={() => setSheetTab('ALL')}
-                className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  sheetTab === 'ALL'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                onClick={() => {
+                  onRestoreOktoberOfficial();
+                  setSyncNotice(
+                    'Form Validasi Oktober 2026 telah diselaraskan dengan dokumen resmi Setda (111 PNS/CPNS + 18 PPPK).'
+                  );
+                  setTimeout(() => setSyncNotice(null), 5000);
+                }}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  matchesOktoberOfficial
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-amber-600 text-white hover:bg-amber-700'
                 }`}
               >
-                Semua ({calculated.length})
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>
+                  {matchesOktoberOfficial
+                    ? 'Data Resmi Okt-26 Aktif (129 ASN)'
+                    : 'Pulihkan Data Resmi Okt-26'}
+                </span>
               </button>
-            </div>
+            )}
+            {onApplyPemetaanRoster && (
+              <button
+                type="button"
+                onClick={() => {
+                  onApplyPemetaanRoster();
+                  setSyncNotice(
+                    'Urutan dan daftar pegawai Form Validasi telah diselaraskan dengan Pemetaan Setda November 2026 (kolom Apel Pagi dikosongkan).'
+                  );
+                  setTimeout(() => setSyncNotice(null), 5000);
+                }}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  matchesPemetaan
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-amber-600 text-white hover:bg-amber-700'
+                }`}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>
+                  {matchesPemetaan ? 'Urutan Pemetaan Nov-26 Aktif' : 'Sesuaikan Urutan Pemetaan Nov-26'}
+                </span>
+              </button>
+            )}
 
             <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100">
               <button
@@ -586,8 +654,21 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
 
       {/* Main Data Presentation */}
       {viewMode === 'RINCI' ? (
-        <div className="rounded-xl border border-slate-300 bg-white overflow-x-auto">
-          <div className="min-w-[1560px] p-4 sm:p-5 text-black font-sans">
+        <div className="rounded-xl border border-slate-300 bg-white overflow-hidden shadow-xs">
+          <div className="px-4 py-2 bg-sky-50 border-b border-sky-200 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+            <span className="font-medium">
+              Format Rinci Resmi (50 Kolom) · Kolom <strong>NO, NAMA &amp; NIP</strong> terkunci di kiri — geser tabel ke kanan untuk melihat potongan disiplin, PLT, pajak, dan jumlah terima.
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewMode('RINGKAS')}
+              className="font-semibold text-sky-800 underline hover:text-sky-950 shrink-0"
+            >
+              Ganti ke Tampilan Ringkas
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <div className="min-w-[2750px] p-4 sm:p-5 text-black font-sans">
             {/* Kop Surat Resmi Setda Lombok Barat */}
             <div className="relative flex items-center justify-center pb-2 border-b-[3px] border-double border-black">
               <img
@@ -611,13 +692,13 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
 
             {/* Judul Dokumen */}
             <div className="text-center py-2">
-              <p className="text-[11px] font-bold tracking-wide">
+              <p className="text-[12px] font-bold tracking-wide">
                 DAFTAR REKAPITULASI PENERIMAAN TPP ASN KABUPATEN LOMBOK BARAT
               </p>
             </div>
 
             {/* Sub-header Perangkat Daerah, Bulan & Lembar */}
-            <div className="flex items-end justify-between text-[10px] font-bold pb-1.5 leading-snug">
+            <div className="flex items-end justify-between text-[11px] font-bold pb-2 leading-snug">
               <div>
                 <p>
                   PERANGKAT DAERAH : SEKRETARIAT DAERAH
@@ -629,23 +710,30 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
             </div>
 
             {/* Tabel Rinci Resmi 50 Kolom (Indeks 1..74) + Kolom Aksi Interaktif */}
-            <table className="w-full border-collapse border border-black text-[8.5px] leading-[1.2]">
+            <table className="w-full border-collapse border border-black text-[11px] leading-snug">
               <thead>
                 {/* Row 1 */}
-                <tr className="font-bold text-center">
-                  <th rowSpan={3} className="border border-black px-1 py-1 w-7">
+                <tr className="font-bold text-center text-[10px] bg-slate-50">
+                  <th
+                    rowSpan={3}
+                    className="border border-black px-1.5 py-1.5 w-[42px] min-w-[42px] bg-slate-100 md:sticky md:left-0 md:z-20"
+                  >
                     NO
                   </th>
-                  <th rowSpan={3} colSpan={2} className="border border-black px-1 py-1">
-                    NAMA/NIP
+                  <th
+                    rowSpan={3}
+                    colSpan={2}
+                    className="border border-black px-2 py-1.5 bg-slate-100 md:sticky md:left-[42px] md:z-20 md:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.16)]"
+                  >
+                    NAMA / NIP
                   </th>
-                  <th rowSpan={3} className="border border-black px-1 py-1 w-9">
+                  <th rowSpan={3} className="border border-black px-1.5 py-1.5 w-12">
                     GOL.
                   </th>
-                  <th rowSpan={3} className="border border-black px-1 py-1 min-w-[130px]">
+                  <th rowSpan={3} className="border border-black px-2 py-1.5 min-w-[230px]">
                     JABATAN
                   </th>
-                  <th rowSpan={3} className="border border-black px-1 py-1 w-7">
+                  <th rowSpan={3} className="border border-black px-1.5 py-1.5 w-10">
                     KLS
                   </th>
                   <th rowSpan={3} className="border border-black px-1 py-1 w-16">
@@ -774,108 +862,104 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                 </tr>
 
                 {/* Row 3 */}
-                <tr className="font-bold text-center text-[7.5px]">
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
+                <tr className="font-bold text-center text-[9.5px]">
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8">
                     &gt;12
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#dc2626] text-white w-5">
+                  <th className="border border-black px-1 py-1 bg-[#0f172a] text-white w-8">
                     TK
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#ea580c] text-white w-5">
-                    T<br />M<br />K<br />C
+                  <th className="border border-black px-1 py-1 bg-[#dc2626] text-white w-8">
+                    TMKC
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] text-black w-5">
-                    AP
-                    <br />
-                    EL
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-9">
+                    APEL
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TL
-                    <br />1
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                    TL1
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TL
-                    <br />2
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                    TL2
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TL
-                    <br />3
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                    TL3
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TL
-                    <br />4
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                    TL4
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TL
-                    <br />5
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                    TL5
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TL
-                    <br />6
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                    TL6
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                     P1
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                     P2
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                     P3
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                     P4
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#fde047] text-black w-5">
-                    NO
-                    <br />
-                    NE
+                  <th className="border border-black px-1 py-1 bg-[#fde047] text-black w-10">
+                    NONE
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
                     TU
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    LH
-                    <br />K
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8">
+                    LHK
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    SR
-                    <br />T
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8">
+                    SRT
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white w-5">
-                    TP
-                    <br />T
+                  <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8">
+                    TPT
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-10">
+                  <th className="border border-black px-1 py-1 bg-[#00b0f0] w-12">
                     KIN
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-8">
-                    POT
-                    <br />%
+                  <th className="border border-black px-1 py-1 bg-[#00b0f0] w-10">
+                    POT %
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-24">
+                  <th className="border border-black px-1.5 py-1 bg-[#00b0f0] min-w-[140px]">
                     JAB PLT
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-14">
+                  <th className="border border-black px-1.5 py-1 bg-[#00b0f0] min-w-[85px]">
                     TPP PLT
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-12">
+                  <th className="border border-black px-1.5 py-1 bg-[#00b0f0] min-w-[80px]">
                     20%
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-11">
+                  <th className="border border-black px-1.5 py-1 bg-[#00b0f0] min-w-[75px]">
                     POT PLT
                   </th>
-                  <th className="border border-black px-0.5 py-0.5 bg-[#00b0f0] w-14">
+                  <th className="border border-black px-1.5 py-1 bg-[#00b0f0] min-w-[85px]">
                     BERSIH
                   </th>
                 </tr>
 
                 {/* Row 4: Indeks Kolom Resmi 1..74 */}
-                <tr className="text-center font-semibold text-[7.5px] bg-white">
-                  {OFFICIAL_COL_INDICES.map((colIdx) => (
-                    <th key={colIdx} className="border border-black px-0.5 py-0.5">
-                      {colIdx}
-                    </th>
-                  ))}
+                <tr className="text-center font-semibold text-[9.5px] bg-slate-50">
+                  {OFFICIAL_COL_INDICES.map((colIdx, colPos) => {
+                    const stickyClass =
+                      colPos === 0
+                        ? 'bg-slate-100 md:sticky md:left-0 md:z-20'
+                        : colPos === 1
+                          ? 'bg-slate-100 md:sticky md:left-[42px] md:z-20'
+                          : colPos === 2
+                            ? 'bg-slate-100 md:sticky md:left-[272px] md:z-20 md:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.16)]'
+                            : '';
+                    return (
+                      <th key={colIdx} className={`border border-black px-1 py-1 ${stickyClass}`}>
+                        {colIdx}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
 
@@ -883,7 +967,9 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                 {filtered.length === 0 ? (
                   <tr>
                     <td colSpan={51} className="border border-black py-10 text-center text-xs text-slate-600">
-                      Tidak ada data pegawai yang sesuai dengan filter pencarian.
+                      {isLoadingData
+                        ? 'Memuat data Form Validasi ASN dari database...'
+                        : 'Tidak ada data pegawai yang sesuai dengan filter pencarian.'}
                     </td>
                   </tr>
                 ) : (
@@ -894,25 +980,28 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                     ).length;
 
                     return (
-                      <tr key={emp.id} className="hover:bg-sky-50/60 transition-colors">
-                        <td className="border border-black px-1 py-1 text-center tabular-nums">
+                      <tr
+                        key={emp.id}
+                        className="group odd:bg-white even:bg-slate-50/80 hover:bg-sky-50/90 transition-colors"
+                      >
+                        <td className="border border-black px-1.5 py-1.5 text-center tabular-nums w-[42px] min-w-[42px] bg-white group-even:bg-slate-50 group-hover:bg-sky-50 md:sticky md:left-0 md:z-10">
                           {i + 1}
                         </td>
-                        <td className="border border-black px-1.5 py-1 min-w-[130px] font-medium">
+                        <td className="border border-black px-2 py-1.5 w-[230px] min-w-[230px] font-semibold bg-white group-even:bg-slate-50 group-hover:bg-sky-50 md:sticky md:left-[42px] md:z-10">
                           <div>{emp.nama}</div>
                           {hasDrift && (
-                            <span className="inline-block mt-0.5 text-[7.5px] font-semibold text-amber-700">
+                            <span className="inline-block mt-0.5 text-[9.5px] font-semibold text-amber-700">
                               Kalkulator berubah
                             </span>
                           )}
                         </td>
-                        <td className="border border-black px-1 py-1 text-center font-mono tabular-nums whitespace-nowrap min-w-[118px]">
+                        <td className="border border-black px-2 py-1.5 text-center font-mono tabular-nums whitespace-nowrap w-[152px] min-w-[152px] bg-white group-even:bg-slate-50 group-hover:bg-sky-50 md:sticky md:left-[272px] md:z-10 md:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]">
                           {emp.nip}
                         </td>
-                        <td className="border border-black px-1 py-1 text-center">
+                        <td className="border border-black px-1.5 py-1.5 text-center whitespace-nowrap">
                           {emp.golongan}
                         </td>
-                        <td className="border border-black px-1.5 py-1">{emp.jabatan}</td>
+                        <td className="border border-black px-2 py-1.5 min-w-[230px]">{emp.jabatan}</td>
                         <td className="border border-black px-1 py-1 text-center tabular-nums">
                           {emp.kelasJabatan}
                         </td>
@@ -999,13 +1088,13 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                         <td className="border border-black px-1 py-1 text-right tabular-nums">
                           {moneyDash(emp.potProduktivitas)}
                         </td>
-                        <td className="border border-black px-1 py-1 text-right tabular-nums bg-[#f3e8ff]/70">
+                        <td className="border border-black px-1 py-1 text-right tabular-nums">
                           {moneyDash(emp.pot100)}
                         </td>
                         <td className="border border-black px-1 py-1 text-right tabular-nums">
                           {moneyDash(emp.jmlPotTpp)}
                         </td>
-                        <td className="border border-black px-1 py-1 text-right tabular-nums bg-[#fef9c3]/75">
+                        <td className="border border-black px-1 py-1 text-right tabular-nums">
                           {moneyDash(emp.totalPot)}
                         </td>
 
@@ -1017,7 +1106,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                           {emp.plt ? emp.plt.skpPlt : ''}
                         </td>
                         <td className="border border-black px-0.5 py-1 text-center tabular-nums">
-                          {emp.plt && emp.plt.potPltPersen > 0 ? `${emp.plt.potPltPersen}%` : ''}
+                          {emp.plt ? (emp.plt.potPltPersen > 0 ? `${emp.plt.potPltPersen}%` : '-') : ''}
                         </td>
                         <td className="border border-black px-1 py-1">
                           {emp.plt ? emp.plt.jabatanPlt : ''}
@@ -1117,7 +1206,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
 
               {filtered.length > 0 && (
                 <tfoot>
-                  <tr className="font-bold bg-slate-50">
+                  <tr className="font-bold bg-white">
                     <td colSpan={6} className="border border-black px-2 py-1.5 text-center">
                       JUMLAH KESELURUHAN
                     </td>
@@ -1238,7 +1327,9 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                       <p>BKPSDM KAB. LOMBOK BARAT,</p>
                     </div>
                     {period.signatories.verifikatorNama &&
-                      period.signatories.verifikatorNama !== 'VERIFIKATOR BKPSDM' && (
+                      period.signatories.verifikatorNama !== 'VERIFIKATOR BKPSDM' &&
+                      period.signatories.verifikatorNama !==
+                        'Tim Verifikator BKPSDM Kab. Lombok Barat' && (
                         <div className="pt-6">
                           <p className="font-bold">{period.signatories.verifikatorNama}</p>
                           {period.signatories.verifikatorNip && (
@@ -1273,6 +1364,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
               </div>
             </div>
           </div>
+          </div>
         </div>
       ) : (
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -1287,7 +1379,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                   <th className="py-2.5 px-2 text-center">Kls</th>
                   <th className="py-2.5 px-3 text-right">TPP ASN</th>
                   <th className="py-2.5 px-2 text-center">SKP</th>
-                  <th className="py-2.5 px-2 text-center" title="TK / Apel / TL / PSW / None">
+                  <th className="py-2.5 px-2 text-center" title="TK / TL / PSW / None">
                     Rekap Disiplin
                   </th>
                   <th className="py-2.5 px-3 text-right">Pot. TPP</th>
@@ -1305,7 +1397,9 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                 {filtered.length === 0 ? (
                   <tr>
                     <td colSpan={17} className="py-12 text-center text-slate-500">
-                      Tidak ada data pegawai yang sesuai dengan filter pencarian.
+                      {isLoadingData
+                        ? 'Memuat data Form Validasi ASN dari database...'
+                        : 'Tidak ada data pegawai yang sesuai dengan filter pencarian.'}
                     </td>
                   </tr>
                 ) : (
@@ -1322,7 +1416,6 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
 
                     const disciplineParts: string[] = [];
                     if (emp.penalties.tk > 0) disciplineParts.push(`TK:${emp.penalties.tk}`);
-                    if (emp.penalties.apel > 0) disciplineParts.push(`Apel:${emp.penalties.apel}`);
                     if (tlTotal > 0) disciplineParts.push(`TL:${tlTotal}`);
                     if (pswTotal > 0) disciplineParts.push(`PSW:${pswTotal}`);
                     if (emp.penalties.none > 0) disciplineParts.push(`None:${emp.penalties.none}`);

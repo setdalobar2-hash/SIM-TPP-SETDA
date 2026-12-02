@@ -143,8 +143,6 @@ function sanitizeEmployeeFields(
       skpPlt: sanitizeSkp(emp.plt.skpPlt),
       potPltPersen: Math.max(0, Math.min(100, Number(emp.plt.potPltPersen) || 0)),
     };
-  } else if (emp.plt === null) {
-    payload.plt = null;
   }
   if (typeof emp.isJftMudaNonPenyetaraan === 'boolean') {
     payload.isJftMudaNonPenyetaraan = emp.isJftMudaNonPenyetaraan;
@@ -168,7 +166,7 @@ function sanitizeDailyDaysMap(
   if (!daysMap) return out;
   const entries = Object.entries(daysMap).slice(0, 31);
   for (const [key, cell] of entries) {
-    const dayNum = Math.max(1, Math.min(31, Number(cell?.day ?? key) || 1));
+    const dayNum = Math.max(1, Math.min(31, Math.round(Number(cell?.day ?? key) || 1)));
     out[String(dayNum)] = {
       day: dayNum,
       inTime: String(cell?.inTime || '').slice(0, 16),
@@ -317,7 +315,7 @@ export async function ensureWorkspaceInitialized(
         timestamp: new Date().toISOString(),
         actorRole: 'ADMIN BAGIAN UMUM',
         actorName: actorLabel.slice(0, 120),
-        employeeId: 'okt-pns-13',
+        employeeId: 'pem-2026-10-13',
         employeeName: 'Sistem Rekapitulasi TPP Setda',
         periodLabel: targetSeed?.label || 'Oktober 2026',
         action: 'SYNC_ABSENSI',
@@ -400,7 +398,7 @@ async function commitEmployeeWritesLocked(
   existingEmpIds: Set<string>
 ): Promise<void> {
   if (empEntries.length === 0) return;
-  const CHUNK_SIZE = 5;
+  const CHUNK_SIZE = 2;
   for (let i = 0; i < empEntries.length; i += CHUNK_SIZE) {
     const chunk = empEntries.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
@@ -421,25 +419,121 @@ async function commitEmployeeWritesLocked(
     try {
       await batch.commit();
     } catch {
-      // Fallback per-doc using authoritative server check so stale state or single-doc failures never fail silently
+      // Fallback per-doc: create directly when not in existingEmpIds, or reconcile via server doc
       for (const [eid, emp] of chunk) {
         const empDocPath = `users/${uid}/periods/${pid}/employees/${eid}`;
         const empRef = doc(db, 'users', uid, 'periods', pid, 'employees', eid);
         const fields = sanitizeEmployeeFields(uid, pid, emp, eid);
+        let stepOp: OperationType = OperationType.WRITE;
+
         try {
+          if (!existingEmpIds.has(eid)) {
+            stepOp = OperationType.CREATE;
+            try {
+              await setDoc(empRef, {
+                ...fields,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              continue;
+            } catch (createErr) {
+              // Check whether an unindexed/orphan doc already occupies this ID
+              let snapExists = false;
+              try {
+                const snap = await getDocFromServer(empRef);
+                snapExists = snap.exists();
+              } catch {
+                // Keep original createErr below if get also fails or doc doesn't exist
+              }
+              if (!snapExists) {
+                throw createErr;
+              }
+              stepOp = OperationType.DELETE;
+              await deleteDoc(empRef);
+              stepOp = OperationType.CREATE;
+              await setDoc(empRef, {
+                ...fields,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              continue;
+            }
+          }
+
+          stepOp = OperationType.GET;
           const snap = await getDocFromServer(empRef);
           if (snap.exists()) {
-            const { ownerId: _o, periodId: _p, id: _i, ...mutable } = fields;
-            await updateDoc(empRef, { ...mutable, updatedAt: serverTimestamp() });
-          } else {
-            await setDoc(empRef, {
-              ...fields,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            const existingData = snap.data();
+            const hasCoreIntegrity =
+              existingData?.ownerId === uid &&
+              existingData?.periodId === pid &&
+              existingData?.id === eid &&
+              Boolean(existingData?.createdAt);
+            if (hasCoreIntegrity) {
+              try {
+                stepOp = OperationType.UPDATE;
+                const { ownerId: _o, periodId: _p, id: _i, ...mutable } = fields;
+                await updateDoc(empRef, { ...mutable, updatedAt: serverTimestamp() });
+                continue;
+              } catch {
+                // Legacy/extra fields on existing doc can violate strict hasOnly() rules on merge update;
+                // replace cleanly via delete + set below.
+              }
+            }
+            stepOp = OperationType.DELETE;
+            await deleteDoc(empRef);
           }
+          stepOp = OperationType.CREATE;
+          await setDoc(empRef, {
+            ...fields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         } catch (docErr) {
-          handleFirestoreError(docErr, OperationType.WRITE, empDocPath);
+          let diag = '';
+          try {
+            const pSnap = await getDocFromServer(doc(db, 'users', uid, 'periods', pid));
+            const pData = pSnap.exists() ? pSnap.data() : null;
+            let empGetState = 'unknown';
+            try {
+              const eSnap = await getDocFromServer(empRef);
+              empGetState = `ok(exists=${eSnap.exists()})`;
+            } catch (gErr) {
+              empGetState = `err(${gErr instanceof Error ? gErr.message : String(gErr)})`;
+            }
+            let paguState = 'unknown';
+            try {
+              const paguSnap = await getDocFromServer(doc(db, 'users', uid, 'settings', 'pagu'));
+              paguState = String(paguSnap.exists());
+            } catch (pErr) {
+              paguState = `err(${pErr instanceof Error ? pErr.message : String(pErr)})`;
+            }
+            let octEmpState = 'unknown';
+            try {
+              const octSnap = await getDocsFromServer(
+                query(collection(db, 'users', uid, 'periods', '2026-10', 'employees'), where('ownerId', '==', uid), limit(1))
+              );
+              octEmpState = String(octSnap.size);
+            } catch (oErr) {
+              octEmpState = `err(${oErr instanceof Error ? oErr.message : String(oErr)})`;
+            }
+            let audState = 'unknown';
+            try {
+              const audSnap = await getDocsFromServer(
+                query(collection(db, 'users', uid, 'auditLogs'), where('ownerId', '==', uid), limit(1))
+              );
+              audState = String(audSnap.size);
+            } catch (aErr) {
+              audState = `err(${aErr instanceof Error ? aErr.message : String(aErr)})`;
+            }
+            const pKeys = pData ? Object.keys(pData).join(',') : 'none';
+            const sigKeys = pData?.signatories && typeof pData.signatories === 'object' ? Object.keys(pData.signatories as object).join(',') : 'none';
+            diag = ` [diag parentExists=${pSnap.exists()} parentOwnerMatch=${pData?.ownerId === uid} empGet=${empGetState} pagu=${paguState} octEmp=${octEmpState} aud=${audState} pKeys=${pKeys} sigKeys=${sigKeys} fields=${JSON.stringify(fields)}]`;
+          } catch {
+            // ignore diagnostic fetch errors
+          }
+          const rawErrMsg = docErr instanceof Error ? docErr.message : String(docErr);
+          handleFirestoreError(new Error(`${rawErrMsg}${diag}`), stepOp, empDocPath);
         }
       }
     }
@@ -453,7 +547,7 @@ async function commitDailyLogWritesLocked(
   existingLogIds: Set<string>
 ): Promise<void> {
   if (logEntries.length === 0) return;
-  const CHUNK_SIZE = 5;
+  const CHUNK_SIZE = 2;
   for (let i = 0; i < logEntries.length; i += CHUNK_SIZE) {
     const chunk = logEntries.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
@@ -480,29 +574,90 @@ async function commitDailyLogWritesLocked(
         const logDocPath = `users/${uid}/periods/${pid}/dailyLogs/${eid}`;
         const logRef = doc(db, 'users', uid, 'periods', pid, 'dailyLogs', eid);
         const days = sanitizeDailyDaysMap(daysMap);
+        let stepOp: OperationType = OperationType.WRITE;
+
         try {
+          if (!existingLogIds.has(eid)) {
+            stepOp = OperationType.CREATE;
+            try {
+              await setDoc(logRef, {
+                ownerId: uid,
+                periodId: pid,
+                employeeId: eid,
+                days,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              continue;
+            } catch (createErr) {
+              let snapExists = false;
+              try {
+                const snap = await getDocFromServer(logRef);
+                snapExists = snap.exists();
+              } catch {
+                // Keep original createErr
+              }
+              if (!snapExists) {
+                throw createErr;
+              }
+              stepOp = OperationType.DELETE;
+              await deleteDoc(logRef);
+              stepOp = OperationType.CREATE;
+              await setDoc(logRef, {
+                ownerId: uid,
+                periodId: pid,
+                employeeId: eid,
+                days,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              continue;
+            }
+          }
+
+          stepOp = OperationType.GET;
           const snap = await getDocFromServer(logRef);
           if (snap.exists()) {
-            await updateDoc(logRef, { days, updatedAt: serverTimestamp() });
-          } else {
-            await setDoc(logRef, {
-              ownerId: uid,
-              periodId: pid,
-              employeeId: eid,
-              days,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+            const existingData = snap.data();
+            const hasCoreIntegrity =
+              existingData?.ownerId === uid &&
+              existingData?.periodId === pid &&
+              existingData?.employeeId === eid &&
+              Boolean(existingData?.createdAt);
+            if (hasCoreIntegrity) {
+              try {
+                stepOp = OperationType.UPDATE;
+                await updateDoc(logRef, { days, updatedAt: serverTimestamp() });
+                continue;
+              } catch {
+                // Replace malformed legacy log doc cleanly below
+              }
+            }
+            stepOp = OperationType.DELETE;
+            await deleteDoc(logRef);
           }
+          stepOp = OperationType.CREATE;
+          await setDoc(logRef, {
+            ownerId: uid,
+            periodId: pid,
+            employeeId: eid,
+            days,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         } catch (docErr) {
-          handleFirestoreError(docErr, OperationType.WRITE, logDocPath);
+          handleFirestoreError(docErr, stepOp, logDocPath);
         }
       }
     }
   }
 }
 
-async function executePersistFullPeriodLocked(uid: string, period: PeriodReport): Promise<void> {
+async function executePersistFullPeriodLocked(
+  uid: string,
+  period: PeriodReport,
+  pruneRemovedDocs = false
+): Promise<void> {
   const pid = safeId(period.id, 'period');
   const periodPath = `users/${uid}/periods/${pid}`;
   const periodRef = doc(db, 'users', uid, 'periods', pid);
@@ -525,11 +680,72 @@ async function executePersistFullPeriodLocked(uid: string, period: PeriodReport)
       });
       await getDocFromServer(periodRef);
     } else {
-      await updateDoc(periodRef, {
-        label: cleanLabel,
-        signatories: cleanSignatories,
-        updatedAt: serverTimestamp(),
-      });
+      const existingMeta = existingPeriodSnap.data();
+      const allowedTopKeys = new Set([
+        'ownerId',
+        'id',
+        'bulan',
+        'tahun',
+        'label',
+        'signatories',
+        'createdAt',
+        'updatedAt',
+      ]);
+      const allowedSigKeys = new Set([
+        'kota',
+        'tanggalSurat',
+        'sekdaNama',
+        'sekdaNip',
+        'sekdaJabatan',
+        'bkpsdmNama',
+        'bkpsdmNip',
+        'bkpsdmJabatan',
+        'verifikatorNama',
+        'verifikatorNip',
+        'statusValidasiBkpsdm',
+      ]);
+      const metaKeys = existingMeta ? Object.keys(existingMeta) : [];
+      const sigObj =
+        existingMeta?.signatories && typeof existingMeta.signatories === 'object'
+          ? (existingMeta.signatories as Record<string, unknown>)
+          : null;
+      const sigKeys = sigObj ? Object.keys(sigObj) : [];
+      const hasValidHeaderShape =
+        existingMeta?.ownerId === uid &&
+        existingMeta?.id === pid &&
+        Boolean(existingMeta?.createdAt) &&
+        Boolean(existingMeta?.updatedAt) &&
+        metaKeys.length === allowedTopKeys.size &&
+        metaKeys.every((k) => allowedTopKeys.has(k)) &&
+        sigKeys.length === allowedSigKeys.size &&
+        sigKeys.every((k) => allowedSigKeys.has(k));
+
+      if (!hasValidHeaderShape) {
+        await deleteDoc(periodRef);
+        await ensureUserDocOnServer(uid);
+        await setDoc(periodRef, {
+          ownerId: uid,
+          id: pid,
+          bulan: Math.max(1, Math.min(12, Math.round(period.bulan))),
+          tahun: Math.max(2020, Math.min(2100, Math.round(period.tahun))),
+          label: cleanLabel,
+          signatories: cleanSignatories,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await getDocFromServer(periodRef);
+      } else {
+        const metadataChanged =
+          existingMeta?.label !== cleanLabel ||
+          JSON.stringify(existingMeta?.signatories || {}) !== JSON.stringify(cleanSignatories);
+        if (metadataChanged) {
+          await updateDoc(periodRef, {
+            label: cleanLabel,
+            signatories: cleanSignatories,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, periodPath);
@@ -572,6 +788,40 @@ async function executePersistFullPeriodLocked(uid: string, period: PeriodReport)
     }
   }
 
+  if (pruneRemovedDocs) {
+    const staleEmpIds = Array.from(existingEmpIds).filter((id) => !uniqueEmployees.has(id));
+    const staleLogIds = Array.from(existingLogIds).filter((id) => !uniqueEmployees.has(id));
+    const CHUNK_SIZE = 5;
+
+    for (let i = 0; i < staleEmpIds.length; i += CHUNK_SIZE) {
+      const chunk = staleEmpIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const eid of chunk) {
+        batch.delete(doc(db, 'users', uid, 'periods', pid, 'employees', eid));
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, empColPath);
+      }
+      for (const eid of chunk) existingEmpIds.delete(eid);
+    }
+
+    for (let i = 0; i < staleLogIds.length; i += CHUNK_SIZE) {
+      const chunk = staleLogIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const eid of chunk) {
+        batch.delete(doc(db, 'users', uid, 'periods', pid, 'dailyLogs', eid));
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, logColPath);
+      }
+      for (const eid of chunk) existingLogIds.delete(eid);
+    }
+  }
+
   await commitEmployeeWritesLocked(uid, pid, Array.from(uniqueEmployees.entries()), existingEmpIds);
   await commitDailyLogWritesLocked(uid, pid, Array.from(uniqueLogs.entries()), existingLogIds);
 }
@@ -579,14 +829,19 @@ async function executePersistFullPeriodLocked(uid: string, period: PeriodReport)
 async function ensurePeriodExistsLocked(uid: string, period: PeriodReport): Promise<void> {
   const pid = safeId(period.id, 'period');
   const path = `users/${uid}/periods/${pid}`;
-  let snapExists = false;
+  let snapValid = false;
   try {
     const snap = await getDocFromServer(doc(db, 'users', uid, 'periods', pid));
-    snapExists = snap.exists();
+    const data = snap.exists() ? snap.data() : null;
+    snapValid =
+      snap.exists() &&
+      data?.ownerId === uid &&
+      data?.id === pid &&
+      Boolean(data?.createdAt);
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }
-  if (!snapExists) {
+  if (!snapValid) {
     await executePersistFullPeriodLocked(uid, period);
   }
 }
@@ -595,7 +850,14 @@ export async function persistFullPeriodToFirestore(
   uid: string,
   period: PeriodReport
 ): Promise<void> {
-  await runWithPeriodLock(uid, period.id, () => executePersistFullPeriodLocked(uid, period));
+  await runWithPeriodLock(uid, period.id, () => executePersistFullPeriodLocked(uid, period, false));
+}
+
+export async function replacePeriodRosterInFirestore(
+  uid: string,
+  period: PeriodReport
+): Promise<void> {
+  await runWithPeriodLock(uid, period.id, () => executePersistFullPeriodLocked(uid, period, true));
 }
 
 export async function ensurePeriodInFirestore(
@@ -628,11 +890,33 @@ export async function upsertEmployeeDoc(
           updatedAt: serverTimestamp(),
         });
       } else {
-        const { ownerId: _o, periodId: _p, id: _i, ...mutableFields } = fields;
-        await updateDoc(empRef, {
-          ...mutableFields,
-          updatedAt: serverTimestamp(),
-        });
+        const existingData = snap.data();
+        const hasCoreIntegrity =
+          existingData?.ownerId === uid &&
+          existingData?.periodId === pid &&
+          existingData?.id === eid &&
+          Boolean(existingData?.createdAt);
+        let updated = false;
+        if (hasCoreIntegrity) {
+          try {
+            const { ownerId: _o, periodId: _p, id: _i, ...mutableFields } = fields;
+            await updateDoc(empRef, {
+              ...mutableFields,
+              updatedAt: serverTimestamp(),
+            });
+            updated = true;
+          } catch {
+            // Fall through to clean delete + recreate for legacy/schema-mismatched docs
+          }
+        }
+        if (!updated) {
+          await deleteDoc(empRef);
+          await setDoc(empRef, {
+            ...fields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, empPath);
@@ -718,10 +1002,35 @@ export async function upsertDailyLogDoc(
           updatedAt: serverTimestamp(),
         });
       } else {
-        await updateDoc(logRef, {
-          days,
-          updatedAt: serverTimestamp(),
-        });
+        const existingData = snap.data();
+        const hasCoreIntegrity =
+          existingData?.ownerId === uid &&
+          existingData?.periodId === pid &&
+          existingData?.employeeId === eid &&
+          Boolean(existingData?.createdAt);
+        let updated = false;
+        if (hasCoreIntegrity) {
+          try {
+            await updateDoc(logRef, {
+              days,
+              updatedAt: serverTimestamp(),
+            });
+            updated = true;
+          } catch {
+            // Fall through to clean delete + recreate for legacy/schema-mismatched docs
+          }
+        }
+        if (!updated) {
+          await deleteDoc(logRef);
+          await setDoc(logRef, {
+            ownerId: uid,
+            periodId: pid,
+            employeeId: eid,
+            days,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, logPath);
@@ -854,14 +1163,16 @@ export async function saveDeadlineSettingDoc(
 ): Promise<DeadlineConfig> {
   const path = `users/${uid}/settings/deadline`;
   const ref = doc(db, 'users', uid, 'settings', 'deadline');
+  const rawCutoff = String(next.cutoffTime || '').trim().slice(0, 5);
+  const safeCutoff = /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(rawCutoff) ? rawCutoff : '16:00';
   const clean: DeadlineConfig = {
     deadlineDay: Math.max(1, Math.min(31, Math.round(next.deadlineDay))),
     cycleMode: next.cycleMode,
     warningDays: Math.max(0, Math.min(30, Math.round(next.warningDays))),
-    cutoffTime: next.cutoffTime.slice(0, 5),
+    cutoffTime: safeCutoff,
     note: next.note.trim().slice(0, 240) || 'Batas akhir pengajuan TPP bulanan',
     updatedAt: new Date().toISOString(),
-    updatedBy: actorLabel.slice(0, 120),
+    updatedBy: actorLabel.trim().slice(0, 120) || 'Operator Bagian Umum',
   };
 
   try {
@@ -907,20 +1218,20 @@ export async function appendAuditLogDoc(
     ownerId: uid,
     id: logId,
     timestamp,
-    actorRole: String(entry.actorRole || 'OPERATOR').slice(0, 60),
-    actorName: String(entry.actorName || 'Operator').slice(0, 120),
-    employeeName: String(entry.employeeName || 'Sistem').slice(0, 160),
-    periodLabel: String(entry.periodLabel || '').slice(0, 60),
+    actorRole: String(entry.actorRole || 'OPERATOR').trim().slice(0, 60) || 'OPERATOR',
+    actorName: String(entry.actorName || 'Operator').trim().slice(0, 120) || 'Operator',
+    employeeName: String(entry.employeeName || 'Sistem').trim().slice(0, 160) || 'Sistem',
+    periodLabel: String(entry.periodLabel || 'Periode').trim().slice(0, 60) || 'Periode',
     action: entry.action,
-    fieldSummary: String(entry.fieldSummary || '-').slice(0, 400),
+    fieldSummary: String(entry.fieldSummary || '-').trim().slice(0, 400) || '-',
     createdAt: serverTimestamp(),
   };
 
-  if (entry.employeeId) {
-    docPayload.employeeId = String(entry.employeeId).slice(0, 128);
+  if (entry.employeeId && entry.employeeId.trim().length > 0) {
+    docPayload.employeeId = String(entry.employeeId).trim().slice(0, 128);
   }
-  if (entry.nip) {
-    docPayload.nip = String(entry.nip).slice(0, 40);
+  if (entry.nip && entry.nip.trim().length > 0) {
+    docPayload.nip = String(entry.nip).trim().slice(0, 40);
   }
 
   try {
@@ -945,7 +1256,8 @@ export async function appendAuditLogDoc(
 
 export function subscribeWorkspacePeriods(
   uid: string,
-  onData: (periods: Array<Omit<PeriodReport, 'employees' | 'dailyLogs'>>) => void
+  onData: (periods: Array<Omit<PeriodReport, 'employees' | 'dailyLogs'>>) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const path = `users/${uid}/periods`;
   const q = query(collection(db, 'users', uid, 'periods'), where('ownerId', '==', uid));
@@ -969,7 +1281,8 @@ export function subscribeWorkspacePeriods(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`Firestore listener warning (${path}):`, error);
+      onError?.(error);
     }
   );
 }
@@ -978,7 +1291,8 @@ export function subscribePeriodDetails(
   uid: string,
   periodId: string,
   onEmployees: (employees: EmployeeRecord[]) => void,
-  onDailyLogs: (logs: Record<string, Record<number, DailyAttendanceCell>>) => void
+  onDailyLogs: (logs: Record<string, Record<number, DailyAttendanceCell>>) => void,
+  onCloudSynced?: (hasEmployees: boolean) => void
 ): Unsubscribe {
   const empPath = `users/${uid}/periods/${periodId}/employees`;
   const logPath = `users/${uid}/periods/${periodId}/dailyLogs`;
@@ -989,7 +1303,10 @@ export function subscribePeriodDetails(
       where('ownerId', '==', uid)
     ),
     (snapshot) => {
-      if (snapshot.empty) return;
+      if (snapshot.empty) {
+        onCloudSynced?.(false);
+        return;
+      }
       const list: EmployeeRecord[] = snapshot.docs
         .map((d) => {
           const data = d.data();
@@ -1021,9 +1338,11 @@ export function subscribePeriodDetails(
         })
         .sort((a, b) => a.no - b.no);
       onEmployees(list);
+      onCloudSynced?.(true);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, empPath);
+      console.warn(`Firestore listener warning (${empPath}):`, error);
+      onCloudSynced?.(false);
     }
   );
 
@@ -1055,7 +1374,7 @@ export function subscribePeriodDetails(
       onDailyLogs(map);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, logPath);
+      console.warn(`Firestore listener warning (${logPath}):`, error);
     }
   );
 
@@ -1102,7 +1421,7 @@ export function subscribeWorkspaceSettings(
       }
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`Firestore listener warning (${path}):`, error);
     }
   );
 }
@@ -1140,7 +1459,7 @@ export function subscribeAuditLogs(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`Firestore listener warning (${path}):`, error);
     }
   );
 }

@@ -650,7 +650,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (isPrintingPdf) return;
     setIsPrintingPdf(true);
     try {
-      await exportRekapitulasiPDF(period, calculated, 'ALL');
+      await exportRekapitulasiPDF(period, calculated, 'SEPARATE');
     } finally {
       setIsPrintingPdf(false);
     }

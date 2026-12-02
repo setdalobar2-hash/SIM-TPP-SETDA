@@ -38,8 +38,21 @@ function parseMinutes(timeStr: string): number | null {
   return hh * 60 + mm;
 }
 
+const EXCUSED_CODES = new Set([
+  'CUTI',
+  'SAKIT',
+  'IZIN',
+  'DL',
+  'TB',
+  'DISPENSASI',
+  'CT',
+  'CB',
+  'CS',
+  'CAP',
+]);
+
 export interface DayClassification {
-  status: 'HADIR' | 'APEL' | 'TERLAMBAT' | 'PSW' | 'NONE' | 'TK' | 'LIBUR';
+  status: 'HADIR' | 'APEL' | 'TERLAMBAT' | 'PSW' | 'NONE' | 'TK' | 'IZIN' | 'LIBUR';
   tags: string[];
 }
 
@@ -53,8 +66,17 @@ export function classifyDayCell(
 
   const inRaw = (cell?.inTime || '').trim();
   const outRaw = (cell?.outTime || '').trim();
+  const inUpper = inRaw.toUpperCase();
 
-  if ((!inRaw || inRaw === '-') && (!outRaw || outRaw === '-')) {
+  if (EXCUSED_CODES.has(inUpper)) {
+    return { status: 'IZIN', tags: [inUpper] };
+  }
+
+  if (
+    inUpper === 'TK' ||
+    inUpper === 'ALPA' ||
+    ((!inRaw || inRaw === '-') && (!outRaw || outRaw === '-'))
+  ) {
     return { status: 'TK', tags: ['TK'] };
   }
 
@@ -254,4 +276,24 @@ export function generateSampleMonthlyLogsFromPenalties(
   }
 
   return logs;
+}
+
+export function areDailyLogsEqual(
+  a: Record<number, DailyAttendanceCell> | undefined,
+  b: Record<number, DailyAttendanceCell> | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    const dayNum = Number(k);
+    const cellA = a[dayNum];
+    const cellB = b[dayNum];
+    if (!cellB) return false;
+    if ((cellA?.inTime || '') !== (cellB?.inTime || '')) return false;
+    if ((cellA?.outTime || '') !== (cellB?.outTime || '')) return false;
+  }
+  return true;
 }

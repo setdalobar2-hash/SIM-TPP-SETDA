@@ -20,7 +20,7 @@ export const ExportView: React.FC<ExportViewProps> = ({
   onUpdateSignatories,
 }) => {
   const [sig, setSig] = useState<SignatoryConfig>(period.signatories);
-  const [pdfScope, setPdfScope] = useState<'ALL' | 'PNS' | 'PPPK'>('ALL');
+  const [pdfScope, setPdfScope] = useState<'SEPARATE' | 'ALL' | 'PNS' | 'PPPK'>('SEPARATE');
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
 
   const pnsList = calculated.filter((e) => e.kategori !== 'PPPK');
@@ -106,9 +106,10 @@ export const ExportView: React.FC<ExportViewProps> = ({
                 onChange={(e) => setPdfScope(e.target.value as any)}
                 className="w-full h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs"
               >
-                <option value="ALL">Lengkap (PNS/CPNS + PPPK)</option>
+                <option value="SEPARATE">2 Lembar Resmi (PNS/CPNS + PPPK)</option>
                 <option value="PNS">Hanya Lembar PNS &amp; CPNS</option>
                 <option value="PPPK">Hanya Lembar PPPK</option>
+                <option value="ALL">Gabungan 1 Tabel (Semua ASN)</option>
               </select>
             </div>
           </div>

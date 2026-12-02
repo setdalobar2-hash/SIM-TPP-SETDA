@@ -263,7 +263,7 @@ export const GOLONGAN_OPTIONS: Golongan[] = [
   'III/d', 'III/c', 'III/b', 'III/a',
   'II/d', 'II/c', 'II/b', 'II/a',
   'I/d', 'I/c', 'I/b', 'I/a',
-  'IX', 'VII', 'V',
+  'IX', 'VII', 'V', 'III',
 ];
 
 export function getExpectedPph21Rate(golongan: Golongan, kategori: EmployeeCategory): number {
@@ -294,9 +294,10 @@ export function getAllowedSkTppValues(
       6: 700000,
     };
     const val = pppkMap[kelasJabatan] ?? 700000;
+    const alternates = kelasJabatan === 7 ? [700000] : [];
     return {
       primary: val,
-      alternates: [],
+      alternates,
       ruleLabel: `PPPK Kelas ${kelasJabatan} (SK Bag. 9: Rp ${val.toLocaleString('id-ID')})`,
     };
   }
@@ -330,6 +331,7 @@ export function getAllowedSkTppValues(
   if (kelasJabatan === 7) return { primary: 1750000, alternates: [], ruleLabel: 'Pelaksana / JFT Mahir Kls 7' };
   if (kelasJabatan === 6) return { primary: 1500000, alternates: [], ruleLabel: 'Pelaksana / JFT Terampil Kls 6' };
   if (kelasJabatan === 5) return { primary: 1300000, alternates: [], ruleLabel: 'Pelaksana / JFT Pemula Kls 5' };
+  if (kelasJabatan === 4) return { primary: 1250000, alternates: [], ruleLabel: 'Pelaksana Kls 4' };
   if (kelasJabatan === 3) return { primary: 1250000, alternates: [], ruleLabel: 'Pelaksana Kls 3' };
   if (kelasJabatan === 1) return { primary: 1200000, alternates: [], ruleLabel: 'Pelaksana Kls 1' };
 
@@ -370,6 +372,9 @@ export function classifyJabatanCategory(
     j.includes('analis hukum') ||
     j.includes('analis kebijakan') ||
     j.includes('analis sumber daya') ||
+    j.includes('analis sdm') ||
+    j.includes('penata kelola pemerintahan') ||
+    j.includes('fasilitator pemerintahan') ||
     j.includes('perencana') ||
     j.includes('jft')
   ) {

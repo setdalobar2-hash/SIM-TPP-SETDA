@@ -28,7 +28,8 @@ export type Golongan =
   | 'I/a'
   | 'IX'
   | 'VII'
-  | 'V';
+  | 'V'
+  | 'III';
 
 export type SetdaUnit =
   | 'Pimpinan & Staf Ahli'

@@ -38,7 +38,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'setdalobar2@gmail.com' ||
+        ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'setdalobar2@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -101,23 +101,25 @@ service cloud.firestore {
     function isValidSignatories(sig) {
       return sig is map
         && sig.keys().hasAll([
-          'kepalaSetdaNama', 'kepalaSetdaNip', 'kepalaSetdaJabatan',
-          'bendaharaNama', 'bendaharaNip', 'operatorNama', 'operatorNip',
-          'tanggalSurat', 'statusValidasiBkpsdm'
+          'kota', 'tanggalSurat', 'sekdaNama', 'sekdaNip', 'sekdaJabatan',
+          'bkpsdmNama', 'bkpsdmNip', 'bkpsdmJabatan',
+          'verifikatorNama', 'verifikatorNip', 'statusValidasiBkpsdm'
         ])
         && sig.keys().hasOnly([
-          'kepalaSetdaNama', 'kepalaSetdaNip', 'kepalaSetdaJabatan',
-          'bendaharaNama', 'bendaharaNip', 'operatorNama', 'operatorNip',
-          'tanggalSurat', 'statusValidasiBkpsdm'
+          'kota', 'tanggalSurat', 'sekdaNama', 'sekdaNip', 'sekdaJabatan',
+          'bkpsdmNama', 'bkpsdmNip', 'bkpsdmJabatan',
+          'verifikatorNama', 'verifikatorNip', 'statusValidasiBkpsdm'
         ])
-        && sig.kepalaSetdaNama is string && sig.kepalaSetdaNama.size() <= 160
-        && sig.kepalaSetdaNip is string && sig.kepalaSetdaNip.size() <= 40
-        && sig.kepalaSetdaJabatan is string && sig.kepalaSetdaJabatan.size() <= 160
-        && sig.bendaharaNama is string && sig.bendaharaNama.size() <= 160
-        && sig.bendaharaNip is string && sig.bendaharaNip.size() <= 40
-        && sig.operatorNama is string && sig.operatorNama.size() <= 160
-        && sig.operatorNip is string && sig.operatorNip.size() <= 40
+        && sig.kota is string && sig.kota.size() <= 80
         && sig.tanggalSurat is string && sig.tanggalSurat.size() <= 80
+        && sig.sekdaNama is string && sig.sekdaNama.size() <= 160
+        && sig.sekdaNip is string && sig.sekdaNip.size() <= 40
+        && sig.sekdaJabatan is string && sig.sekdaJabatan.size() <= 160
+        && sig.bkpsdmNama is string && sig.bkpsdmNama.size() <= 160
+        && sig.bkpsdmNip is string && sig.bkpsdmNip.size() <= 40
+        && sig.bkpsdmJabatan is string && sig.bkpsdmJabatan.size() <= 160
+        && sig.verifikatorNama is string && sig.verifikatorNama.size() <= 160
+        && sig.verifikatorNip is string && sig.verifikatorNip.size() <= 40
         && sig.statusValidasiBkpsdm is string && sig.statusValidasiBkpsdm in ['SESUAI', 'TIDAK_SESUAI', 'MENUNGGU'];
     }
 
@@ -138,9 +140,36 @@ service cloud.firestore {
       return pen is map
         && pen.keys().hasAll(['tmkLebih12', 'tk', 'tmkc', 'apel', 'tl1', 'tl2', 'tl3', 'tl4', 'tl5', 'tl6', 'p1', 'p2', 'p3', 'p4', 'none', 'tu', 'lhk', 'srt', 'tpt'])
         && pen.keys().hasOnly(['tmkLebih12', 'tk', 'tmkc', 'apel', 'tl1', 'tl2', 'tl3', 'tl4', 'tl5', 'tl6', 'p1', 'p2', 'p3', 'p4', 'none', 'tu', 'lhk', 'srt', 'tpt'])
+        && pen.tmkLebih12 is number && pen.tmkLebih12 >= 0 && pen.tmkLebih12 <= 31
         && pen.tk is number && pen.tk >= 0 && pen.tk <= 31
+        && pen.tmkc is number && pen.tmkc >= 0 && pen.tmkc <= 31
+        && pen.apel is number && pen.apel >= 0 && pen.apel <= 31
+        && pen.tl1 is number && pen.tl1 >= 0 && pen.tl1 <= 31
+        && pen.tl2 is number && pen.tl2 >= 0 && pen.tl2 <= 31
+        && pen.tl3 is number && pen.tl3 >= 0 && pen.tl3 <= 31
+        && pen.tl4 is number && pen.tl4 >= 0 && pen.tl4 <= 31
+        && pen.tl5 is number && pen.tl5 >= 0 && pen.tl5 <= 31
+        && pen.tl6 is number && pen.tl6 >= 0 && pen.tl6 <= 31
+        && pen.p1 is number && pen.p1 >= 0 && pen.p1 <= 31
+        && pen.p2 is number && pen.p2 >= 0 && pen.p2 <= 31
+        && pen.p3 is number && pen.p3 >= 0 && pen.p3 <= 31
+        && pen.p4 is number && pen.p4 >= 0 && pen.p4 <= 31
         && pen.none is number && pen.none >= 0 && pen.none <= 31
-        && pen.apel is number && pen.apel >= 0 && pen.apel <= 31;
+        && pen.tu is number && pen.tu >= 0 && pen.tu <= 31
+        && pen.lhk is number && pen.lhk >= 0 && pen.lhk <= 31
+        && pen.srt is number && pen.srt >= 0 && pen.srt <= 31
+        && pen.tpt is number && pen.tpt >= 0 && pen.tpt <= 31;
+    }
+
+    function isValidPlt(plt) {
+      return plt is map
+        && plt.keys().hasAll(['jabatanPlt', 'kelasPlt', 'tppPltDasar', 'skpPlt', 'potPltPersen'])
+        && plt.keys().hasOnly(['jabatanPlt', 'kelasPlt', 'tppPltDasar', 'skpPlt', 'potPltPersen'])
+        && plt.jabatanPlt is string && plt.jabatanPlt.size() <= 200
+        && plt.kelasPlt is int && plt.kelasPlt >= 1 && plt.kelasPlt <= 17
+        && plt.tppPltDasar is number && plt.tppPltDasar >= 0 && plt.tppPltDasar <= 200000000
+        && plt.skpPlt is string && plt.skpPlt in ['SANGAT BAIK', 'BAIK', 'BUTUH PERBAIKAN', 'KURANG', 'SANGAT KURANG', 'BELUM DINILAI']
+        && plt.potPltPersen is number && plt.potPltPersen >= 0 && plt.potPltPersen <= 100;
     }
 
     function isValidPeriodEmployee(data, userId, periodId, employeeId) {
@@ -155,9 +184,9 @@ service cloud.firestore {
           'pph21TarifOverride', 'plt', 'isJftMudaNonPenyetaraan', 'isJftMadya', 'isJftPbj',
           'catatan', 'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
-        && data.periodId is string && data.periodId == periodId && isValidPeriodId(data.periodId)
-        && data.id is string && data.id == employeeId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId
+        && data.periodId is string && data.periodId == periodId
+        && data.id is string && data.id == employeeId
         && data.no is int && data.no >= 1 && data.no <= 5000
         && data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 160
         && data.nip is string && data.nip.size() <= 40
@@ -170,8 +199,8 @@ service cloud.firestore {
         && data.skp is string && data.skp in ['SANGAT BAIK', 'BAIK', 'BUTUH PERBAIKAN', 'KURANG', 'SANGAT KURANG', 'BELUM DINILAI']
         && isValidPenalties(data.penalties)
         && data.tptgr is number && data.tptgr >= 0 && data.tptgr <= 200000000
-        && (!('pph21TarifOverride' in data) || (data.pph21TarifOverride is number && data.pph21TarifOverride >= 0 && data.pph21TarifOverride <= 1))
-        && (!('plt' in data) || data.plt == null || (data.plt is map && data.plt.keys().hasOnly(['jabatanPlt', 'kelasPlt', 'tppPltDasar', 'skpPlt', 'potPltPersen'])))
+        && (!('pph21TarifOverride' in data) || (data.pph21TarifOverride is number && data.pph21TarifOverride >= 0 && data.pph21TarifOverride <= 100))
+        && (!('plt' in data) || isValidPlt(data.plt))
         && (!('isJftMudaNonPenyetaraan' in data) || data.isJftMudaNonPenyetaraan is bool)
         && (!('isJftMadya' in data) || data.isJftMadya is bool)
         && (!('isJftPbj' in data) || data.isJftPbj is bool)
@@ -314,17 +343,20 @@ service cloud.firestore {
         match /employees/{employeeId} {
           allow get: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
           allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
           allow create: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
             && isValidPeriodEmployee(incoming(), userId, periodId, employeeId)
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time;
           allow update: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
             && isValidPeriodEmployee(incoming(), userId, periodId, employeeId)
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
             && incoming().ownerId == existing().ownerId
             && incoming().periodId == existing().periodId
@@ -342,6 +374,7 @@ service cloud.firestore {
             );
           allow delete: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
         }
 
@@ -349,17 +382,20 @@ service cloud.firestore {
         match /dailyLogs/{employeeId} {
           allow get: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
           allow list: if isVerifiedUser() && (isOwner(userId) || isAdmin()) && existing().ownerId == userId;
           allow create: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
             && isValidDailyLog(incoming(), userId, periodId, employeeId)
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
             && incoming().createdAt == request.time
             && incoming().updatedAt == request.time;
           allow update: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
             && isValidDailyLog(incoming(), userId, periodId, employeeId)
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId
             && incoming().ownerId == existing().ownerId
             && incoming().periodId == existing().periodId
@@ -369,6 +405,7 @@ service cloud.firestore {
             && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['days', 'updatedAt']));
           allow delete: if isValidId(userId) && isValidPeriodId(periodId) && isValidId(employeeId)
             && (isOwner(userId) || isAdmin())
+            && exists(/databases/$(database)/documents/users/$(userId)/periods/$(periodId))
             && get(/databases/$(database)/documents/users/$(userId)/periods/$(periodId)).data.ownerId == userId;
         }
       }

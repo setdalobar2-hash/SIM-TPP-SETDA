@@ -117,6 +117,19 @@ export interface SihawaOperatorSessionInfo {
   connectedAt: string;
 }
 
+export type SihawaAbsenceStatus =
+  | 'HADIR'
+  | 'TERLAMBAT'
+  | 'PSW'
+  | 'TK'
+  | 'IZIN'
+  | 'SAKIT'
+  | 'CUTI'
+  | 'DL'
+  | 'TB'
+  | 'NONE'
+  | 'LIBUR';
+
 export interface SihawaParsedDailyRow {
   nip: string;
   nama: string;
@@ -127,6 +140,11 @@ export interface SihawaParsedDailyRow {
   outTime: string;
   statusText: string;
   sourceCategory: 'PNS' | 'PPPK';
+  absenceStatus?: SihawaAbsenceStatus;
+  evidenceStatus?: string;
+  evidenceNote?: string;
+  tkCount?: number;
+  sourceEndpoint?: string;
 }
 
 export type SihawaSyncMode =
@@ -135,6 +153,7 @@ export type SihawaSyncMode =
   | 'REDUCE_PRESENCE'
   | 'HISTORY_CURRENT'
   | 'HISTORY_PREVIOUS'
+  | 'HISTORY_EVIDENCE'
   | 'MONTHLY_FULL';
 
 export interface SihawaEndpointDiagnostic {
