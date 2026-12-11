@@ -630,16 +630,16 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                 <th
                   rowSpan={2}
                   className="py-2 px-2 text-center bg-slate-800 border-r border-slate-700"
-                  title="Ketidakhadiran Apel (Jam Masuk resmi SE: 07.45 WITA, masuk <= 07.45 dihitung Tepat Waktu)"
+                  title="Ketidakhadiran Apel (Jam Masuk SE: Sen–Kam 07:46 / Jum 07:45 WITA)"
                 >
                   APEL
                 </th>
                 <th
                   colSpan={6}
                   className="py-1 px-2 text-center bg-slate-900 border-b border-r border-slate-700 text-[10px] font-bold tracking-wide"
-                  title="Keterlambatan dihitung setelah pukul 07.45 WITA"
+                  title="Keterlambatan dihitung setelah pukul 07:46 (Sen–Kam) / 07:45 (Jumat) WITA"
                 >
-                  TERLAMBAT (MASUK &gt; 07.45)
+                  TERLAMBAT (MASUK &gt; 07:46 / 07:45)
                 </th>
                 <th
                   colSpan={4}
@@ -684,8 +684,11 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                 </th>
               </tr>
               <tr className="bg-slate-800 text-slate-200 border-b border-slate-700 text-[10px]">
-                <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
-                  07.46-08.00
+                <th
+                  className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
+                  title="TL1: Sen–Kam 07:47–08:00 · Jum 07:46–08:00 WITA"
+                >
+                  07:47/46-08:00
                 </th>
                 <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
                   08.01-08.30
@@ -880,6 +883,9 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
           isHoliday: false,
         };
         const isFriday = dayInfo.weekdayIndex === 5;
+        const targetInStr = isFriday
+          ? WORKING_HOURS_SE_2026.fri.inTime
+          : WORKING_HOURS_SE_2026.monThu.inTime;
         const targetOutStr = isFriday
           ? WORKING_HOURS_SE_2026.fri.outTime
           : WORKING_HOURS_SE_2026.monThu.outTime;
@@ -896,7 +902,7 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">{selectedCell.nama}</p>
                 <p className="text-[11px] font-medium text-sky-800 mt-1">
-                  Target Hari Ini: Masuk &le; 07:45 · Pulang &ge; {targetOutStr} WITA
+                  Target Hari Ini: Masuk &le; {targetInStr} · Pulang &ge; {targetOutStr} WITA
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-3">

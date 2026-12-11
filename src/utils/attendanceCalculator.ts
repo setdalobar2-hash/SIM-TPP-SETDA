@@ -63,7 +63,7 @@ export const WORKING_HOURS_SE_2026 = {
   weeklyHoursLabel: '37 jam 30 menit / minggu',
   monThu: {
     label: 'Senin – Kamis',
-    inTime: '07:45',
+    inTime: '07:46',
     breakTime: '12:00 – 13:00',
     outTime: '16:15',
   },
@@ -104,15 +104,16 @@ export function classifyDayCell(
   const outMin = parseMinutes(outRaw);
 
   // SE Sekda No. 000.8/12/SETDA/ORG/IX/2026 & Perbup No. 81 Tahun 2026 (berlaku 1 Oktober 2026):
-  // Jam Masuk 5 Hari Kerja (Senin-Jumat): 07.45 WITA (<= 07.45 = Tepat Waktu)
-  // TL1: 07.46 - 08.00 WITA
+  // Jam Masuk 5 Hari Kerja: Senin-Kamis <= 07.46 WITA, Jumat <= 07.45 WITA
+  // TL1: 07.47-08.00 WITA (Sen-Kam) / 07.46-08.00 WITA (Jumat)
   // TL2: 08.01 - 08.30 WITA
   // TL3: 08.31 - 09.00 WITA
   // TL4: 09.01 - 10.00 WITA
   // TL5: 10.01 - 12.00 WITA
   // TL6: >= 12.01 WITA
   if (inMin !== null) {
-    if (inMin > 7 * 60 + 45 && inMin <= 8 * 60) {
+    const targetIn = dayInfo.weekdayIndex === 5 ? 7 * 60 + 45 : 7 * 60 + 46;
+    if (inMin > targetIn && inMin <= 8 * 60) {
       tags.push('TL1');
     } else if (inMin >= 8 * 60 + 1 && inMin <= 8 * 60 + 30) {
       tags.push('TL2');
@@ -216,7 +217,7 @@ export function generateSampleMonthlyLogsFromPenalties(
   const logs: Record<number, DailyAttendanceCell> = {};
 
   // Fill all working days with compliant times per SE 000.8/12/SETDA/ORG/IX/2026
-  // Masuk <= 07.45, Pulang Senin-Kamis >= 16.15, Jumat >= 16.45
+  // Masuk <= 07.46 (Sen-Kam) / <= 07.45 (Jum), Pulang Senin-Kamis >= 16.15, Jumat >= 16.45
   for (const d of workingDays) {
     logs[d.day] = {
       day: d.day,
