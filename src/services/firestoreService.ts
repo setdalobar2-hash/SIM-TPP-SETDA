@@ -67,7 +67,7 @@ function sanitizeSignatories(sig: SignatoryConfig): SignatoryConfig {
 function clampPenalty(v: unknown): number {
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.min(31, n);
+  return Math.min(31, Math.round(n));
 }
 
 function sanitizePenalties(pen: EmployeeRecord['penalties']): EmployeeRecord['penalties'] {
@@ -398,7 +398,7 @@ async function commitEmployeeWritesLocked(
   existingEmpIds: Set<string>
 ): Promise<void> {
   if (empEntries.length === 0) return;
-  const CHUNK_SIZE = 2;
+  const CHUNK_SIZE = 10;
   for (let i = 0; i < empEntries.length; i += CHUNK_SIZE) {
     const chunk = empEntries.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
@@ -547,7 +547,7 @@ async function commitDailyLogWritesLocked(
   existingLogIds: Set<string>
 ): Promise<void> {
   if (logEntries.length === 0) return;
-  const CHUNK_SIZE = 2;
+  const CHUNK_SIZE = 10;
   for (let i = 0; i < logEntries.length; i += CHUNK_SIZE) {
     const chunk = logEntries.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);

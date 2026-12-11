@@ -1278,7 +1278,7 @@ export default function App() {
     },
     kalkulator: {
       title: 'Kalkulator Presensi & Pemotongan Harian ASN',
-      subtitle: 'SE 000.8/12/SETDA/ORG/IX/2026 (Sen–Kam 07:47–16:15 · Jum 07:47–16:45 WITA)',
+      subtitle: 'SE 000.8/12/SETDA/ORG/IX/2026 (Sen–Kam 07:46–16:15 · Jum 07:46–16:45 WITA)',
     },
     sihawa: {
       title: 'Integrasi Live Portal SIHAWA Lombok Barat',

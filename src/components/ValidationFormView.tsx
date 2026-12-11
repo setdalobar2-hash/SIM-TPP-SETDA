@@ -321,8 +321,8 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
               </p>
               <p className="text-[11px] text-slate-500">
                 Jam Kerja SE {WORKING_HOURS_SE_2026.seNumber}:{' '}
-                <span className="font-mono font-semibold text-slate-700">Sen–Kam 07:47–16:15</span> ·{' '}
-                <span className="font-mono font-semibold text-slate-700">Jum 07:47–16:45 WITA</span>
+                <span className="font-mono font-semibold text-slate-700">Sen–Kam 07:46–16:15</span> ·{' '}
+                <span className="font-mono font-semibold text-slate-700">Jum 07:46–16:45 WITA</span>
               </p>
             </div>
           </div>
@@ -822,7 +822,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                   <th
                     colSpan={6}
                     className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white"
-                    title="Keterlambatan dihitung setelah pukul 07:47 WITA (SE 000.8/12/SETDA/ORG/IX/2026)"
+                    title="Keterlambatan dihitung setelah pukul 07:46 WITA (SE 000.8/12/SETDA/ORG/IX/2026)"
                   >
                     TERLAMBAT DATANG
                   </th>
@@ -882,13 +882,13 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                   </th>
                   <th
                     className="border border-black px-1 py-1 bg-[#0070c0] text-white w-9"
-                    title="Tidak Mengikuti Apel Pagi (Jam Masuk SE: 07:47 WITA)"
+                    title="Tidak Mengikuti Apel Pagi (Jam Masuk SE: 07:46 WITA)"
                   >
                     APEL
                   </th>
                   <th
                     className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
-                    title="TL1: Rentang 07:45–08:00 WITA (tepat waktu ≤ 07:47)"
+                    title="TL1: Rentang 07:45–08:00 WITA (tepat waktu ≤ 07:46)"
                   >
                     TL1
                   </th>
