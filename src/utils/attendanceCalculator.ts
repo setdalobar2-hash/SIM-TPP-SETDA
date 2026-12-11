@@ -56,6 +56,25 @@ export interface DayClassification {
   tags: string[];
 }
 
+export const WORKING_HOURS_SE_2026 = {
+  seNumber: '000.8/12/SETDA/ORG/IX/2026',
+  perbupRef: 'Perbup No. 81 Tahun 2026 (Perubahan Perbup No. 9 Tahun 2024)',
+  effectiveDateLabel: '1 Oktober 2026',
+  weeklyHoursLabel: '37 jam 30 menit / minggu',
+  monThu: {
+    label: 'Senin – Kamis',
+    inTime: '07:45',
+    breakTime: '12:00 – 13:00',
+    outTime: '16:15',
+  },
+  fri: {
+    label: 'Jumat',
+    inTime: '07:45',
+    breakTime: '11:30 – 13:00',
+    outTime: '16:45',
+  },
+} as const;
+
 export function classifyDayCell(
   cell: DailyAttendanceCell | undefined,
   dayInfo: WorkingDayInfo
@@ -84,9 +103,8 @@ export function classifyDayCell(
   const inMin = parseMinutes(inRaw);
   const outMin = parseMinutes(outRaw);
 
-  // Perbup 98/2025 Pasal 18 & Kalkulator Okt-26:
-  // Presensi masuk & apel pagi: 07.00 - 07.30 WITA
-  // Tidak ikut apel pagi (07.31 - 07.45 WITA) -> APEL
+  // SE Sekda No. 000.8/12/SETDA/ORG/IX/2026 & Perbup No. 81 Tahun 2026 (berlaku 1 Oktober 2026):
+  // Jam Masuk 5 Hari Kerja (Senin-Jumat): 07.45 WITA (<= 07.45 = Tepat Waktu)
   // TL1: 07.46 - 08.00 WITA
   // TL2: 08.01 - 08.30 WITA
   // TL3: 08.31 - 09.00 WITA
@@ -94,9 +112,7 @@ export function classifyDayCell(
   // TL5: 10.01 - 12.00 WITA
   // TL6: >= 12.01 WITA
   if (inMin !== null) {
-    if (inMin > 7 * 60 + 30 && inMin <= 7 * 60 + 45) {
-      tags.push('APEL');
-    } else if (inMin >= 7 * 60 + 46 && inMin <= 8 * 60) {
+    if (inMin > 7 * 60 + 45 && inMin <= 8 * 60) {
       tags.push('TL1');
     } else if (inMin >= 8 * 60 + 1 && inMin <= 8 * 60 + 30) {
       tags.push('TL2');
@@ -110,17 +126,18 @@ export function classifyDayCell(
       tags.push('TL6');
     }
   } else {
-    // Only outTime exists, treat missing check-in as APEL/None edge case
+    // Only outTime exists, treat missing check-in as None edge case
     tags.push('NONE');
   }
 
-  // Check-out classification (5 hari kerja Setda: Senin-Kamis 16.00, Jumat 16.30)
+  // Check-out classification (5 hari kerja Setda per SE 000.8/12/SETDA/ORG/IX/2026:
+  // Senin-Kamis 16.15 WITA, Jumat 16.45 WITA)
   if (!outRaw || outRaw.toLowerCase() === 'none' || outRaw === '-') {
     if (inMin !== null) {
       tags.push('NONE');
     }
   } else if (outMin !== null) {
-    const targetOut = dayInfo.weekdayIndex === 5 ? 16 * 60 + 30 : 16 * 60;
+    const targetOut = dayInfo.weekdayIndex === 5 ? 16 * 60 + 45 : 16 * 60 + 15;
     const earlyDiff = targetOut - outMin;
     if (earlyDiff > 0) {
       if (earlyDiff <= 30) tags.push('P1');
@@ -198,12 +215,13 @@ export function generateSampleMonthlyLogsFromPenalties(
   const workingDays = calendar.filter((d) => !d.isWeekend && !d.isHoliday);
   const logs: Record<number, DailyAttendanceCell> = {};
 
-  // Fill all working days with compliant times first
+  // Fill all working days with compliant times per SE 000.8/12/SETDA/ORG/IX/2026
+  // Masuk <= 07.45, Pulang Senin-Kamis >= 16.15, Jumat >= 16.45
   for (const d of workingDays) {
     logs[d.day] = {
       day: d.day,
-      inTime: '07:22',
-      outTime: d.weekdayIndex === 5 ? '16:45' : '16:18',
+      inTime: '07:35',
+      outTime: d.weekdayIndex === 5 ? '16:50' : '16:20',
     };
   }
 
@@ -241,10 +259,6 @@ export function generateSampleMonthlyLogsFromPenalties(
     const d = nextDay();
     if (d) logs[d.day].inTime = '07:52';
   }
-  for (let i = 0; i < penalties.apel; i++) {
-    const d = nextDay();
-    if (d) logs[d.day].inTime = '07:36';
-  }
 
   // Apply NONE and PSW on remaining or non-TK days
   const nonTkDays = workingDays.filter((d) => logs[d.day]?.inTime !== '-');
@@ -264,15 +278,15 @@ export function generateSampleMonthlyLogsFromPenalties(
   }
   for (let i = 0; i < penalties.p3; i++) {
     const d = nextOutDay();
-    if (d) logs[d.day].outTime = d.weekdayIndex === 5 ? '15:15' : '14:45';
+    if (d) logs[d.day].outTime = d.weekdayIndex === 5 ? '15:30' : '15:00';
   }
   for (let i = 0; i < penalties.p2; i++) {
     const d = nextOutDay();
-    if (d) logs[d.day].outTime = d.weekdayIndex === 5 ? '15:45' : '15:15';
+    if (d) logs[d.day].outTime = d.weekdayIndex === 5 ? '16:00' : '15:30';
   }
   for (let i = 0; i < penalties.p1; i++) {
     const d = nextOutDay();
-    if (d) logs[d.day].outTime = d.weekdayIndex === 5 ? '16:15' : '15:45';
+    if (d) logs[d.day].outTime = d.weekdayIndex === 5 ? '16:30' : '16:00';
   }
 
   return logs;

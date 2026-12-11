@@ -45,14 +45,14 @@ export function exportCalculatorToExcel(
   const daysCount = calendar.length;
 
   // Row 1: Period title
-  const row1: Array<string | number> = [`${period.label.toUpperCase()}`];
+  const row1: Array<string | number> = [`${period.label.toUpperCase()} — JAM KERJA SE 000.8/12/SETDA/ORG/IX/2026 (MASUK 07.45 · PULANG SEN-KAM 16.15 / JUM 16.45)`];
   // Row 2: B2 (Bulan 1-12) & D2 (Tahun) auto-calendar metadata
   const row2: Array<string | number> = [
     'BULAN',
     period.bulan,
     'TAHUN',
     period.tahun,
-    'Ubah B2 (1–12) dan D2 (tahun); kalender & identifikasi mengikuti otomatis.',
+    'Ubah B2 (1–12) dan D2 (tahun); kalender & identifikasi mengikuti otomatis (Masuk 07.45 WITA, Pulang Sen-Kam 16.15 / Jum 16.45 WITA).',
   ];
 
   // Row 3 & 4: Grouped table header
@@ -64,16 +64,16 @@ export function exportCalculatorToExcel(
     row4.push(d.weekdayLabel);
   }
 
-  // Exact column order matching KALKULATOR_OKT-26_01590f01.pdf
+  // Exact column order matching KALKULATOR OKT-26 & SE Jam Kerja 1 Okt 2026
   const idxAfterDays = 2 + daysCount;
   row3.push(
     'TK',
     'TERLAMBAT', '', '', '', '', '',
-    'PULANG SBLM WAKTUNYA', '', '', '',
+    'PULANG SBLM WAKTUNYA (SEN-KAM <16.15 / JUM <16.45)', '', '', '',
     'TP KET (NONE)\nSEN-JUM',
     'UNIT',
     'STATUS',
-    'APEL\n(07.31-07.45)',
+    'APEL\n(MASUK 07.45)',
     'POT. DISIPLIN (Rp)',
     'EST. NETTO (Rp)'
   );
@@ -86,8 +86,8 @@ export function exportCalculatorToExcel(
     '10.01 sd. 12.00',
     '> 12.01',
     'SD 30 MNT',
-    'SD 31 s.d. 60 MNT',
-    'SD 60 s.d. 90 MNT',
+    '31 s.d. 60 MNT',
+    '61 s.d. 90 MNT',
     'LEBIH DARI 90 MNT',
     '',
     '',

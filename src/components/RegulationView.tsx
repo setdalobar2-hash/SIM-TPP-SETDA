@@ -5,6 +5,7 @@ import {
   SK_BESARAN_TPP_SETDA,
 } from '../data/regulasiData';
 import { formatRupiahPrefix } from '../utils/tppCalculator';
+import { WORKING_HOURS_SE_2026 } from '../utils/attendanceCalculator';
 import { SkpPredicate } from '../types/tpp';
 
 export const RegulationView: React.FC = () => {
@@ -18,7 +19,7 @@ export const RegulationView: React.FC = () => {
             Referensi Regulasi Resmi TPP Kabupaten Lombok Barat
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Peraturan Bupati No. 98 Tahun 2025 &amp; Keputusan Bupati No. 100.3.3.2/348/BPKAD/2025
+            Perbup No. 98 Tahun 2025, SK No. 100.3.3.2/348/BPKAD/2025, Perbup No. 81 Tahun 2026 &amp; SE Sekda {WORKING_HOURS_SE_2026.seNumber}
           </p>
         </div>
 
@@ -193,6 +194,42 @@ export const RegulationView: React.FC = () => {
             <p className="text-xs text-slate-600 leading-relaxed">
               Bukti dukung presensi dan capaian kinerja diunggah paling lambat tanggal 6 bulan berikutnya. Pengajuan verifikasi disampaikan kepada Sekda dan BKPSDM paling cepat tanggal 7 dengan melampirkan SPTJM. Pembayaran dikenakan PPh 21 sesuai golongan (IV: 15%, III: 5%, II/I/PPPK: 0%) serta iuran BPJS Kesehatan (JKN) sebesar 1%.
             </p>
+          </div>
+          <div className="md:col-span-2 rounded-xl border border-sky-200 bg-sky-50/40 p-5 space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                SE Sekda No. {WORKING_HOURS_SE_2026.seNumber} — Jam Kerja ASN 5 Hari Kerja ({WORKING_HOURS_SE_2026.perbupRef})
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Berlaku mulai tanggal {WORKING_HOURS_SE_2026.effectiveDateLabel} dengan total jam kerja efektif {WORKING_HOURS_SE_2026.weeklyHoursLabel} (tidak termasuk waktu istirahat).
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs bg-white rounded-lg overflow-hidden border border-slate-200">
+                <thead>
+                  <tr className="bg-slate-100 border-b border-slate-200 font-semibold text-slate-700">
+                    <th className="py-2 px-3">Hari Kerja</th>
+                    <th className="py-2 px-3">Jam Masuk</th>
+                    <th className="py-2 px-3">Istirahat</th>
+                    <th className="py-2 px-3">Jam Pulang</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  <tr>
+                    <td className="py-2 px-3 font-medium text-slate-900">{WORKING_HOURS_SE_2026.monThu.label}</td>
+                    <td className="py-2 px-3 font-mono">{WORKING_HOURS_SE_2026.monThu.inTime} WITA</td>
+                    <td className="py-2 px-3 font-mono">{WORKING_HOURS_SE_2026.monThu.breakTime} WITA</td>
+                    <td className="py-2 px-3 font-mono font-semibold text-sky-800">{WORKING_HOURS_SE_2026.monThu.outTime} WITA</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 px-3 font-medium text-slate-900">{WORKING_HOURS_SE_2026.fri.label}</td>
+                    <td className="py-2 px-3 font-mono">{WORKING_HOURS_SE_2026.fri.inTime} WITA</td>
+                    <td className="py-2 px-3 font-mono">{WORKING_HOURS_SE_2026.fri.breakTime} WITA</td>
+                    <td className="py-2 px-3 font-mono font-semibold text-sky-800">{WORKING_HOURS_SE_2026.fri.outTime} WITA</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

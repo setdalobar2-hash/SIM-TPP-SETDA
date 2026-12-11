@@ -1278,7 +1278,7 @@ export default function App() {
     },
     kalkulator: {
       title: 'Kalkulator Presensi & Pemotongan Harian ASN',
-      subtitle: 'Identifikasi TL, PSW, Apel, TK, serta Ekspor/Impor Format OKT-26',
+      subtitle: 'SE 000.8/12/SETDA/ORG/IX/2026 (Masuk 07.45 · Pulang Sen–Kam 16.15 / Jum 16.45 WITA)',
     },
     sihawa: {
       title: 'Integrasi Live Portal SIHAWA Lombok Barat',
@@ -1290,7 +1290,7 @@ export default function App() {
     },
     regulasi: {
       title: 'Referensi Regulasi TPP Kabupaten Lombok Barat',
-      subtitle: 'Perbup No. 98 Tahun 2025 & SK Perubahan No. 100.3.3.2/348/BPKAD/2025',
+      subtitle: 'Perbup 98/2025, SK 348/2025, Perbup 81/2026 & SE Jam Kerja 000.8/12/SETDA/ORG/IX/2026',
     },
     ekspor: {
       title: 'Pusat Ekspor Laporan Excel, PDF Legal & SPTJM',

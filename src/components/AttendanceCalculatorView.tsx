@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ActiveTab, DailyAttendanceCell, PeriodReport } from '../types/tpp';
 import {
+  WORKING_HOURS_SE_2026,
   aggregateAttendancePenalties,
   classifyDayCell,
   generateSampleMonthlyLogsFromPenalties,
@@ -223,7 +224,7 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
               Kalkulator Presensi &amp; Perhitungan Bulanan ({period.label})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Format KALKULATOR OKT-26 · Ubah Bulan (1–12) dan Tahun; kalender, identifikasi terlambat/PSW/None, serta ekspor/impor Excel mengikuti format resmi.
+              Mengikuti SE Sekda No. {WORKING_HOURS_SE_2026.seNumber} ({WORKING_HOURS_SE_2026.perbupRef}, berlaku {WORKING_HOURS_SE_2026.effectiveDateLabel}) · Identifikasi otomatis Terlambat, PSW, None, &amp; Ekspor/Impor Excel.
             </p>
           </div>
 
@@ -294,6 +295,31 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
               <span>Sinkronkan ke Form Validasi</span>
             </button>
           </div>
+        </div>
+
+        {/* Ketentuan Jam Kerja Resmi 5 Hari Kerja Setda Lombok Barat */}
+        <div className="rounded-lg border border-sky-200 bg-sky-50/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-800">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-bold text-sky-950">
+              Jam Kerja 5 Hari (SE {WORKING_HOURS_SE_2026.seNumber}):
+            </span>
+            <span>
+              <strong>{WORKING_HOURS_SE_2026.monThu.label}:</strong> Masuk{' '}
+              <span className="font-mono font-semibold">{WORKING_HOURS_SE_2026.monThu.inTime}</span> · Istirahat{' '}
+              <span className="font-mono">{WORKING_HOURS_SE_2026.monThu.breakTime}</span> · Pulang{' '}
+              <span className="font-mono font-semibold">{WORKING_HOURS_SE_2026.monThu.outTime}</span> WITA
+            </span>
+            <span className="hidden sm:inline text-sky-300">|</span>
+            <span>
+              <strong>{WORKING_HOURS_SE_2026.fri.label}:</strong> Masuk{' '}
+              <span className="font-mono font-semibold">{WORKING_HOURS_SE_2026.fri.inTime}</span> · Istirahat{' '}
+              <span className="font-mono">{WORKING_HOURS_SE_2026.fri.breakTime}</span> · Pulang{' '}
+              <span className="font-mono font-semibold">{WORKING_HOURS_SE_2026.fri.outTime}</span> WITA
+            </span>
+          </div>
+          <span className="font-mono text-[11px] font-semibold text-sky-900">
+            Total Efektif: {WORKING_HOURS_SE_2026.weeklyHoursLabel}
+          </span>
         </div>
 
         {syncNotice && (
@@ -385,7 +411,7 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                   />
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Mendukung workbook format <span className="font-semibold text-slate-700">KALKULATOR OKT-26</span> (kolom <span className="font-mono">No.</span>, <span className="font-mono">Data Pegawai</span> berisi Nama &amp; NIP, tanggal <span className="font-mono">1–31</span> dengan isi <span className="font-mono">07:13-16:22</span> / <span className="font-mono">07:30-None</span> / <span className="font-mono">-</span>) maupun tabel log <span className="font-mono">NIP, Tanggal, Jam Masuk, Jam Pulang</span>.
+                  Mendukung workbook format <span className="font-semibold text-slate-700">KALKULATOR</span> (kolom <span className="font-mono">No.</span>, <span className="font-mono">Data Pegawai</span> berisi Nama &amp; NIP, tanggal <span className="font-mono">1–31</span> dengan isi <span className="font-mono">07:40-16:20</span> / <span className="font-mono">07:40-None</span> / <span className="font-mono">-</span>) maupun tabel log <span className="font-mono">NIP, Tanggal, Jam Masuk, Jam Pulang</span>.
                 </p>
 
                 {isParsingExcel && (
@@ -485,7 +511,7 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                   rows={4}
                   value={csvInput}
                   onChange={(e) => setCsvInput(e.target.value)}
-                  placeholder={`197306162006041008, 1, 07:04, 16:54\n197306162006041008, 2, 07:30, None`}
+                  placeholder={`197306162006041008, 1, 07:40, 16:20\n197306162006041008, 2, 07:42, None`}
                   className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs font-mono focus:border-sky-600 focus:outline-none"
                 />
                 <div className="flex justify-end gap-2">
@@ -604,20 +630,26 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                 <th
                   rowSpan={2}
                   className="py-2 px-2 text-center bg-slate-800 border-r border-slate-700"
+                  title="Ketidakhadiran Apel (Jam Masuk resmi SE: 07.45 WITA, masuk <= 07.45 dihitung Tepat Waktu)"
                 >
                   APEL
                 </th>
                 <th
                   colSpan={6}
                   className="py-1 px-2 text-center bg-slate-900 border-b border-r border-slate-700 text-[10px] font-bold tracking-wide"
+                  title="Keterlambatan dihitung setelah pukul 07.45 WITA"
                 >
-                  TERLAMBAT
+                  TERLAMBAT (MASUK &gt; 07.45)
                 </th>
                 <th
                   colSpan={4}
                   className="py-1 px-2 text-center bg-slate-900 border-b border-r border-slate-700 text-[10px] font-bold tracking-wide"
+                  title="Pulang Sebelum Waktunya: Senin–Kamis < 16.15 WITA, Jumat < 16.45 WITA"
                 >
-                  PULANG SBLM WAKTUNYA
+                  <div>PULANG SBLM WAKTUNYA</div>
+                  <div className="text-[9px] font-normal text-sky-200">
+                    Sen–Kam &lt; 16.15 · Jum &lt; 16.45
+                  </div>
                 </th>
                 <th
                   rowSpan={2}
@@ -670,16 +702,28 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                 <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
                   &gt; 12.01
                 </th>
-                <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
+                <th
+                  className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
+                  title="P1 (<= 30 mnt): Sen-Kam 15.45-16.14 · Jum 16.15-16.44"
+                >
                   SD 30 MNT
                 </th>
-                <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
+                <th
+                  className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
+                  title="P2 (31-60 mnt): Sen-Kam 15.15-15.44 · Jum 15.45-16.14"
+                >
                   31-60 MNT
                 </th>
-                <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
+                <th
+                  className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
+                  title="P3 (61-90 mnt): Sen-Kam 14.45-15.14 · Jum 15.15-15.44"
+                >
                   61-90 MNT
                 </th>
-                <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
+                <th
+                  className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
+                  title="P4 (> 90 mnt): Sen-Kam < 14.45 · Jum < 15.15"
+                >
                   &gt; 90 MNT
                 </th>
               </tr>
@@ -827,90 +871,124 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
       </div>
 
       {/* Inline Cell Editor Modal */}
-      {selectedCell && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-lg">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">
-                Ubah Log Presensi · Tanggal {selectedCell.day}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5 truncate">{selectedCell.nama}</p>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
+      {selectedCell && (() => {
+        const dayInfo = calendar.find((d) => d.day === selectedCell.day) || {
+          day: selectedCell.day,
+          weekdayIndex: 1,
+          weekdayLabel: 'SEN',
+          isWeekend: false,
+          isHoliday: false,
+        };
+        const isFriday = dayInfo.weekdayIndex === 5;
+        const targetOutStr = isFriday
+          ? WORKING_HOURS_SE_2026.fri.outTime
+          : WORKING_HOURS_SE_2026.monThu.outTime;
+        const previewClassification = classifyDayCell(
+          { day: selectedCell.day, inTime: selectedCell.inTime, outTime: selectedCell.outTime },
+          dayInfo
+        );
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+            <div className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-5 space-y-4 shadow-lg">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Jam Masuk
-                </label>
-                <input
-                  type="text"
-                  value={selectedCell.inTime}
-                  onChange={(e) => setSelectedCell({ ...selectedCell, inTime: e.target.value })}
-                  placeholder="07:25 atau -"
-                  className="w-full h-9 rounded-lg border border-slate-200 px-3 text-sm font-mono"
-                />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Ubah Log Presensi · {dayInfo.weekdayLabel} Tgl {selectedCell.day}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">{selectedCell.nama}</p>
+                <p className="text-[11px] font-medium text-sky-800 mt-1">
+                  Target Hari Ini: Masuk &le; 07:45 · Pulang &ge; {targetOutStr} WITA
+                </p>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Jam Pulang
-                </label>
-                <input
-                  type="text"
-                  value={selectedCell.outTime}
-                  onChange={(e) => setSelectedCell({ ...selectedCell, outTime: e.target.value })}
-                  placeholder="16:18 atau None"
-                  className="w-full h-9 rounded-lg border border-slate-200 px-3 text-sm font-mono"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Jam Masuk
+                  </label>
+                  <input
+                    type="text"
+                    value={selectedCell.inTime}
+                    onChange={(e) => setSelectedCell({ ...selectedCell, inTime: e.target.value })}
+                    placeholder="07:40 atau -"
+                    className="w-full h-9 rounded-lg border border-slate-200 px-3 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Jam Pulang
+                  </label>
+                  <input
+                    type="text"
+                    value={selectedCell.outTime}
+                    onChange={(e) => setSelectedCell({ ...selectedCell, outTime: e.target.value })}
+                    placeholder={`${isFriday ? '16:50' : '16:20'} atau None`}
+                    className="w-full h-9 rounded-lg border border-slate-200 px-3 text-sm font-mono"
+                  />
+                </div>
               </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedCell({ ...selectedCell, inTime: '07:20', outTime: '16:18' })}
-                className="px-2.5 py-1 rounded border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
-              >
-                Tepat Waktu
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedCell({ ...selectedCell, inTime: '07:25', outTime: 'None' })}
-                className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-xs text-amber-900"
-              >
-                Tidak Absen Pulang
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedCell({ ...selectedCell, inTime: '-', outTime: '-' })}
-                className="px-2.5 py-1 rounded border border-rose-200 bg-rose-50 text-xs text-rose-800"
-              >
-                TK (Absen)
-              </button>
-            </div>
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setSelectedCell(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onUpdateDayCell(selectedCell.employeeId, selectedCell.day, {
-                    day: selectedCell.day,
-                    inTime: selectedCell.inTime,
-                    outTime: selectedCell.outTime,
-                  });
-                  setSelectedCell(null);
-                }}
-                className="px-4 py-1.5 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800"
-              >
-                Simpan Jam
-              </button>
+              <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 flex items-center justify-between text-xs">
+                <span className="text-slate-600">Status Terdeteksi:</span>
+                <span className="font-mono font-bold text-slate-900">
+                  {previewClassification.tags.length > 0
+                    ? previewClassification.tags.join(' + ')
+                    : 'TEPAT WAKTU'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedCell({
+                      ...selectedCell,
+                      inTime: '07:40',
+                      outTime: isFriday ? '16:50' : '16:20',
+                    })
+                  }
+                  className="px-2.5 py-1 rounded border border-slate-200 text-xs text-slate-700 hover:bg-slate-50"
+                >
+                  Tepat Waktu ({isFriday ? '07:40 / 16:50' : '07:40 / 16:20'})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCell({ ...selectedCell, inTime: '07:40', outTime: 'None' })}
+                  className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-xs text-amber-900"
+                >
+                  Tidak Absen Pulang
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCell({ ...selectedCell, inTime: '-', outTime: '-' })}
+                  className="px-2.5 py-1 rounded border border-rose-200 bg-rose-50 text-xs text-rose-800"
+                >
+                  TK (Absen)
+                </button>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCell(null)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateDayCell(selectedCell.employeeId, selectedCell.day, {
+                      day: selectedCell.day,
+                      inTime: selectedCell.inTime,
+                      outTime: selectedCell.outTime,
+                    });
+                    setSelectedCell(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800"
+                >
+                  Simpan Jam
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

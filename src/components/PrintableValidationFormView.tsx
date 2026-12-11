@@ -26,6 +26,7 @@ import type { SihawaDashboardPayload } from '../types/sihawa';
 import { SETDA_UNITS } from '../data/regulasiData';
 import { formatRupiah } from '../utils/tppCalculator';
 import {
+  WORKING_HOURS_SE_2026,
   aggregateAttendancePenalties,
   areDailyLogsEqual,
   generateSampleMonthlyLogsFromPenalties,
@@ -300,6 +301,9 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       Seluruh {period.employees.length} ASN selaras dengan log Kalkulator Absensi.
                     </span>
                   )}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Jam Kerja SE {WORKING_HOURS_SE_2026.seNumber}: Masuk 07.45 · Pulang Sen–Kam 16.15 / Jum 16.45 WITA
                 </p>
               </div>
             </div>
@@ -731,12 +735,14 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       <th
                         colSpan={6}
                         className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white"
+                        title="Keterlambatan dihitung setelah pukul 07.45 WITA (SE 000.8/12/SETDA/ORG/IX/2026)"
                       >
                         TERLAMBAT DATANG
                       </th>
                       <th
                         colSpan={5}
                         className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white"
+                        title="Pulang Sebelum Waktunya: Senin–Kamis < 16.15 WITA, Jumat < 16.45 WITA"
                       >
                         PULANG SBLM
                         <br />
@@ -787,40 +793,76 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       <th className="border border-black px-1 py-1 bg-[#dc2626] text-white w-8">
                         TMKC
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8"
+                        title="Tidak Mengikuti Apel Pagi (Jam Masuk SE: 07.45 WITA)"
+                      >
                         APEL
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
+                        title="TL1: Terlambat 07.46–08.00 WITA"
+                      >
                         TL1
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
+                        title="TL2: Terlambat 08.01–08.30 WITA"
+                      >
                         TL2
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
+                        title="TL3: Terlambat 08.31–09.00 WITA"
+                      >
                         TL3
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
+                        title="TL4: Terlambat 09.01–10.00 WITA"
+                      >
                         TL4
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
+                        title="TL5: Terlambat 10.01–12.00 WITA"
+                      >
                         TL5
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
+                        title="TL6: Terlambat >= 12.01 WITA"
+                      >
                         TL6
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6"
+                        title="P1 (<= 30 mnt): Sen–Kam 15.45–16.14 · Jum 16.15–16.44"
+                      >
                         P1
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6"
+                        title="P2 (31–60 mnt): Sen–Kam 15.15–15.44 · Jum 15.45–16.14"
+                      >
                         P2
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6"
+                        title="P3 (61–90 mnt): Sen–Kam 14.45–15.14 · Jum 15.15–15.44"
+                      >
                         P3
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#0070c0] text-white w-6"
+                        title="P4 (> 90 mnt): Sen–Kam < 14.45 · Jum < 15.15"
+                      >
                         P4
                       </th>
-                      <th className="border border-black px-1 py-1 bg-[#fde047] text-black w-9">
+                      <th
+                        className="border border-black px-1 py-1 bg-[#fde047] text-black w-9"
+                        title="NONE: Tidak absen pulang tanpa alasan sah"
+                      >
                         NONE
                       </th>
                       <th className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7">
