@@ -630,16 +630,16 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
                 <th
                   rowSpan={2}
                   className="py-2 px-2 text-center bg-slate-800 border-r border-slate-700"
-                  title="Ketidakhadiran Apel (Jam Masuk SE: Sen–Kam 07:46 / Jum 07:45 WITA)"
+                  title="Ketidakhadiran Apel (Jam Masuk SE: Sen–Kam 07:47 / Jum 07:45 WITA)"
                 >
                   APEL
                 </th>
                 <th
                   colSpan={6}
                   className="py-1 px-2 text-center bg-slate-900 border-b border-r border-slate-700 text-[10px] font-bold tracking-wide"
-                  title="Keterlambatan dihitung setelah pukul 07:46 (Sen–Kam) / 07:45 (Jumat) WITA"
+                  title="Keterlambatan dihitung setelah pukul 07:47 (Sen–Kam) / 07:45 (Jumat) WITA"
                 >
-                  TERLAMBAT (MASUK &gt; 07:46 / 07:45)
+                  TERLAMBAT (MASUK &gt; 07:47 / 07:45)
                 </th>
                 <th
                   colSpan={4}
@@ -686,9 +686,9 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
               <tr className="bg-slate-800 text-slate-200 border-b border-slate-700 text-[10px]">
                 <th
                   className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
-                  title="TL1: Sen–Kam 07:47–08:00 · Jum 07:46–08:00 WITA"
+                  title="TL1: Sen–Kam 07:48–08:00 · Jum 07:46–08:00 WITA"
                 >
-                  07:47/46-08:00
+                  07:48/46-08:00
                 </th>
                 <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
                   08.01-08.30

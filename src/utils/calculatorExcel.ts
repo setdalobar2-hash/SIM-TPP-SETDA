@@ -45,14 +45,14 @@ export function exportCalculatorToExcel(
   const daysCount = calendar.length;
 
   // Row 1: Period title
-  const row1: Array<string | number> = [`${period.label.toUpperCase()} — JAM KERJA SE 000.8/12/SETDA/ORG/IX/2026 (SEN-KAM 07:46-16:15 · JUM 07:45-16:45 WITA)`];
+  const row1: Array<string | number> = [`${period.label.toUpperCase()} — JAM KERJA SE 000.8/12/SETDA/ORG/IX/2026 (SEN-KAM 07:47-16:15 · JUM 07:45-16:45 WITA)`];
   // Row 2: B2 (Bulan 1-12) & D2 (Tahun) auto-calendar metadata
   const row2: Array<string | number> = [
     'BULAN',
     period.bulan,
     'TAHUN',
     period.tahun,
-    'Ubah B2 (1–12) dan D2 (tahun); kalender & identifikasi mengikuti otomatis (Sen-Kam 07:46-16:15 / Jum 07:45-16:45 WITA).',
+    'Ubah B2 (1–12) dan D2 (tahun); kalender & identifikasi mengikuti otomatis (Sen-Kam 07:47-16:15 / Jum 07:45-16:45 WITA).',
   ];
 
   // Row 3 & 4: Grouped table header
@@ -73,13 +73,13 @@ export function exportCalculatorToExcel(
     'TP KET (NONE)\nSEN-JUM',
     'UNIT',
     'STATUS',
-    'APEL\n(07:46 / 07:45)',
+    'APEL\n(07:47 / 07:45)',
     'POT. DISIPLIN (Rp)',
     'EST. NETTO (Rp)'
   );
   row4.push(
     '',
-    '07:47/46 sd. 08:00',
+    '07:48/46 sd. 08:00',
     '08.01 sd. 08.30',
     '08.31 sd. 09.00',
     '09.01 sd. 10.00',

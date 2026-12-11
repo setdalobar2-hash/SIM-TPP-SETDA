@@ -303,7 +303,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                   )}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Jam Kerja SE {WORKING_HOURS_SE_2026.seNumber}: Sen–Kam 07:46–16:15 · Jum 07:45–16:45 WITA
+                  Jam Kerja SE {WORKING_HOURS_SE_2026.seNumber}: Sen–Kam 07:47–16:15 · Jum 07:45–16:45 WITA
                 </p>
               </div>
             </div>
@@ -735,7 +735,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       <th
                         colSpan={6}
                         className="border border-black px-0.5 py-0.5 bg-[#0070c0] text-white"
-                        title="Keterlambatan dihitung setelah pukul 07:46 (Sen–Kam) / 07:45 (Jumat) WITA (SE 000.8/12/SETDA/ORG/IX/2026)"
+                        title="Keterlambatan dihitung setelah pukul 07:47 (Sen–Kam) / 07:45 (Jumat) WITA (SE 000.8/12/SETDA/ORG/IX/2026)"
                       >
                         TERLAMBAT DATANG
                       </th>
@@ -795,13 +795,13 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       </th>
                       <th
                         className="border border-black px-1 py-1 bg-[#0070c0] text-white w-8"
-                        title="Tidak Mengikuti Apel Pagi (Jam Masuk SE: Sen–Kam 07:46 / Jum 07:45 WITA)"
+                        title="Tidak Mengikuti Apel Pagi (Jam Masuk SE: Sen–Kam 07:47 / Jum 07:45 WITA)"
                       >
                         APEL
                       </th>
                       <th
                         className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
-                        title="TL1: Terlambat Sen–Kam 07:47–08:00 · Jum 07:46–08:00 WITA"
+                        title="TL1: Terlambat Sen–Kam 07:48–08:00 · Jum 07:46–08:00 WITA"
                       >
                         TL1
                       </th>
