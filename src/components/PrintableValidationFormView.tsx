@@ -801,7 +801,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
                       </th>
                       <th
                         className="border border-black px-1 py-1 bg-[#0070c0] text-white w-7"
-                        title="TL1: Rentang 07:45–08:00 WITA (tepat waktu ≤ 07:46)"
+                        title="TL1: Terlambat 07:47–08:00 WITA (tepat waktu ≤ 07:46)"
                       >
                         TL1
                       </th>

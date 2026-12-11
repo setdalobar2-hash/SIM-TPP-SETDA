@@ -686,9 +686,9 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
               <tr className="bg-slate-800 text-slate-200 border-b border-slate-700 text-[10px]">
                 <th
                   className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap"
-                  title="TL1: Rentang 07:45–08:00 WITA (tepat waktu ≤ 07:46)"
+                  title="TL1: Terlambat 07:47–08:00 WITA (tepat waktu ≤ 07:46)"
                 >
-                  07:45-08:00
+                  07:47-08:00
                 </th>
                 <th className="py-1 px-1.5 text-center border-r border-slate-700 whitespace-nowrap">
                   08.01-08.30

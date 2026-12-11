@@ -105,7 +105,7 @@ export function classifyDayCell(
 
   // SE Sekda No. 000.8/12/SETDA/ORG/IX/2026 & Perbup No. 81 Tahun 2026 (berlaku 1 Oktober 2026):
   // Jam Masuk 5 Hari Kerja (Senin-Jumat): <= 07.46 WITA (Tepat Waktu)
-  // TL1: rentang label 07.45 - 08.00 WITA (terlambat dihitung > 07.46 / 07.47 - 08.00 WITA)
+  // TL1: 07:47 - 08:00 WITA (terlambat dihitung > 07:46)
   // TL2: 08.01 - 08.30 WITA
   // TL3: 08.31 - 09.00 WITA
   // TL4: 09.01 - 10.00 WITA

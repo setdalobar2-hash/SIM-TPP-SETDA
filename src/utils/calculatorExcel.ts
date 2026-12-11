@@ -79,7 +79,7 @@ export function exportCalculatorToExcel(
   );
   row4.push(
     '',
-    '07:45 sd. 08:00',
+    '07:47 sd. 08:00',
     '08.01 sd. 08.30',
     '08.31 sd. 09.00',
     '09.01 sd. 10.00',
