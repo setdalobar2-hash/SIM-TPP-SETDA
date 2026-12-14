@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  updateProfile,
 } from 'firebase/auth';
 import {
   AlertCircle,
@@ -19,6 +16,7 @@ import {
   RefreshCw,
   ShieldCheck,
   User,
+  UserCheck,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -26,6 +24,7 @@ import {
   getServerAuthStatus,
   loginServerAdmin,
   setupServerAdminPasscode,
+  type RegisteredAdminAccount,
   type ServerAuthStatus,
   type ServerLoginResponse,
 } from '../services/adminAuthApi';
@@ -41,7 +40,7 @@ interface AdminLoginViewProps {
 }
 
 type LoginTab = 'admin-local' | 'firebase-email';
-type EmailSubMode = 'signin' | 'signup' | 'reset';
+type EmailSubMode = 'signin' | 'reset';
 
 export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
   notice,
@@ -58,21 +57,21 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
 
-  // Tab 1: Standard Admin Server Login (No Authorized Domains)
+  // Tab 1: Registered Admin Server Login (No Authorized Domains)
   const [serverStatus, setServerStatus] = useState<ServerAuthStatus | null>(null);
   const [checkingServer, setCheckingServer] = useState(true);
   const [serverUnavailable, setServerUnavailable] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [adminName, setAdminName] = useState('Operator Bagian Umum');
   const [adminPassword, setAdminPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [isServerSubmitting, setIsServerSubmitting] = useState(false);
 
-  // Tab 2: Firebase Email & Password Login (No Authorized Domains)
+  // Tab 2: Firebase Email & Password Login (Registered accounts only)
   const [emailSubMode, setEmailSubMode] = useState<EmailSubMode>('signin');
   const [emailInput, setEmailInput] = useState('setdalobar2@gmail.com');
   const [emailPassword, setEmailPassword] = useState('');
-  const [emailDisplayName, setEmailDisplayName] = useState('Admin Bagian Umum');
   const [showEmailPassword, setShowEmailPassword] = useState(false);
   const [isEmailSubmitting, setIsEmailSubmitting] = useState(false);
   const [providerDisabledHelp, setProviderDisabledHelp] = useState(false);
@@ -82,13 +81,23 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
   const displayedNotice = localNotice || notice || null;
   const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 
+  const registeredAdmins: RegisteredAdminAccount[] = serverStatus?.registeredAdmins ?? [];
+  const selectedRegisteredAdmin =
+    registeredAdmins.find((a) => a.id === selectedAccountId) || registeredAdmins[0] || null;
+
   const loadServerAuthStatus = async () => {
     setCheckingServer(true);
     setServerUnavailable(false);
     try {
       const status = await getServerAuthStatus();
       setServerStatus(status);
-      if (status.adminName) {
+      const list = Array.isArray(status.registeredAdmins) ? status.registeredAdmins : [];
+      if (list.length > 0) {
+        setSelectedAccountId((prev) =>
+          prev && list.some((a) => a.id === prev) ? prev : list[0].id
+        );
+        setAdminName(list[0].adminName);
+      } else if (status.adminName) {
         setAdminName(status.adminName);
       }
     } catch {
@@ -115,7 +124,6 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
     setLocalNotice(null);
     setProviderDisabledHelp(false);
 
-    const trimmedName = adminName.trim() || 'Operator Bagian Umum';
     if (!adminPassword) {
       setErrorMsg('Kata sandi admin wajib diisi.');
       return;
@@ -123,6 +131,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
 
     const isSetup = Boolean(serverStatus?.needsSetup);
     if (isSetup) {
+      const trimmedName = adminName.trim() || 'Operator Bagian Umum';
       if (adminPassword.length < 6) {
         setErrorMsg('Kata sandi admin minimal 6 karakter.');
         return;
@@ -131,13 +140,37 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
         setErrorMsg('Konfirmasi kata sandi tidak sama.');
         return;
       }
+
+      setIsServerSubmitting(true);
+      try {
+        const session = await setupServerAdminPasscode(trimmedName, adminPassword);
+        setAdminPassword('');
+        setConfirmPassword('');
+        onServerLoginSuccess(session);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal masuk ke sistem admin.';
+        setErrorMsg(msg);
+        if (msg.includes('/api/auth')) {
+          setServerUnavailable(true);
+        }
+      } finally {
+        setIsServerSubmitting(false);
+      }
+      return;
+    }
+
+    if (!selectedRegisteredAdmin) {
+      setErrorMsg('Pilih akun admin yang terdaftar terlebih dahulu.');
+      return;
     }
 
     setIsServerSubmitting(true);
     try {
-      const session = isSetup
-        ? await setupServerAdminPasscode(trimmedName, adminPassword)
-        : await loginServerAdmin(trimmedName, adminPassword);
+      const session = await loginServerAdmin(
+        selectedRegisteredAdmin.adminName,
+        adminPassword,
+        selectedRegisteredAdmin.id
+      );
       setAdminPassword('');
       setConfirmPassword('');
       onServerLoginSuccess(session);
@@ -196,18 +229,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
 
     setIsEmailSubmitting(true);
     try {
-      if (emailSubMode === 'signup') {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, emailPassword);
-        if (emailDisplayName.trim()) {
-          await updateProfile(cred.user, { displayName: emailDisplayName.trim().slice(0, 120) });
-        }
-        await sendEmailVerification(cred.user);
-        setLocalNotice(
-          `Akun berhasil dibuat. Tautan verifikasi email telah dikirim ke ${cleanEmail}.`
-        );
-      } else {
-        await signInWithEmailAndPassword(auth, cleanEmail, emailPassword);
-      }
+      await signInWithEmailAndPassword(auth, cleanEmail, emailPassword);
       setEmailPassword('');
     } catch (err: unknown) {
       const code =
@@ -224,10 +246,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
         code === 'auth/wrong-password' ||
         code === 'auth/user-not-found'
       ) {
-        setErrorMsg('Email atau kata sandi tidak sesuai.');
-      } else if (code === 'auth/email-already-in-use') {
-        setErrorMsg('Email tersebut sudah terdaftar. Silakan pilih tab Masuk.');
-        setEmailSubMode('signin');
+        setErrorMsg('Email belum terdaftar atau kata sandi tidak sesuai.');
       } else if (code === 'auth/too-many-requests') {
         setErrorMsg('Terlalu banyak percobaan login. Silakan tunggu beberapa saat.');
       } else {
@@ -463,35 +482,123 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
                 </div>
               ) : (
                 <form onSubmit={handleServerAdminSubmit} className="space-y-3.5">
-                  {serverStatus?.needsSetup && (
-                    <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 space-y-1">
-                      <p className="font-semibold">Aktivasi Awal Sandi Admin Bagian Umum</p>
-                      <p className="text-[11px] leading-relaxed text-sky-800">
-                        Belum ada kata sandi admin tersimpan. Buat kata sandi admin baru (minimal 6 karakter) untuk mengaktifkan akses sistem.
-                      </p>
+                  {serverStatus?.needsSetup ? (
+                    <>
+                      <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900 space-y-1">
+                        <p className="font-semibold">Aktivasi Awal Akun Admin Pertama</p>
+                        <p className="text-[11px] leading-relaxed text-sky-800">
+                          Belum ada akun admin terdaftar. Buat akun admin pertama (sandi minimal 6 karakter); akun admin tambahan selanjutnya dapat didaftarkan melalui menu Dasbor.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="admin-name-input"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Nama Admin / Operator
+                        </label>
+                        <div className="relative">
+                          <User className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="admin-name-input"
+                            type="text"
+                            value={adminName}
+                            onChange={(e) => setAdminName(e.target.value)}
+                            placeholder="Operator Bagian Umum"
+                            maxLength={60}
+                            className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="registered-admin-select"
+                          className="block text-xs font-semibold text-slate-700"
+                        >
+                          Pilih Akun Admin Terdaftar ({registeredAdmins.length})
+                        </label>
+                        <span className="text-[11px] text-slate-500">
+                          Kelola daftar akun di Dasbor
+                        </span>
+                      </div>
+
+                      {registeredAdmins.length <= 4 ? (
+                        <div className="space-y-2" role="radiogroup" aria-label="Daftar Akun Admin Terdaftar">
+                          {registeredAdmins.map((acc) => {
+                            const isSelected = selectedRegisteredAdmin?.id === acc.id;
+                            return (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={isSelected}
+                                onClick={() => {
+                                  setSelectedAccountId(acc.id);
+                                  setErrorMsg(null);
+                                }}
+                                className={`w-full text-left rounded-xl border px-3.5 py-2.5 transition-all flex items-center justify-between gap-3 ${
+                                  isSelected
+                                    ? 'border-sky-600 bg-sky-50/80 ring-1 ring-sky-600/30'
+                                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div
+                                    className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                      isSelected
+                                        ? 'bg-sky-700 text-white'
+                                        : 'bg-slate-100 text-slate-500'
+                                    }`}
+                                  >
+                                    <UserCheck className="h-4 w-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-semibold text-slate-900 truncate">
+                                      {acc.adminName}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 truncate">
+                                      {acc.role}
+                                      {acc.unit ? ` · ${acc.unit}` : ''}
+                                    </p>
+                                  </div>
+                                </div>
+                                <span
+                                  className={`text-[11px] font-semibold shrink-0 ${
+                                    isSelected ? 'text-sky-800' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {isSelected ? 'Dipilih' : 'Pilih'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="relative">
+                          <UserCheck className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <select
+                            id="registered-admin-select"
+                            value={selectedRegisteredAdmin?.id || ''}
+                            onChange={(e) => {
+                              setSelectedAccountId(e.target.value);
+                              setErrorMsg(null);
+                            }}
+                            className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-900 focus:border-sky-600 focus:outline-none"
+                          >
+                            {registeredAdmins.map((acc) => (
+                              <option key={acc.id} value={acc.id}>
+                                {acc.adminName} — {acc.unit || acc.role}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
                   )}
-
-                  <div>
-                    <label
-                      htmlFor="admin-name-input"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Nama Admin / Operator
-                    </label>
-                    <div className="relative">
-                      <User className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        id="admin-name-input"
-                        type="text"
-                        value={adminName}
-                        onChange={(e) => setAdminName(e.target.value)}
-                        placeholder="Operator Bagian Umum"
-                        maxLength={60}
-                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                      />
-                    </div>
-                  </div>
 
                   <div>
                     <label
@@ -648,78 +755,49 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmailSubMode('signin');
-                        setErrorMsg(null);
-                      }}
-                      className={`px-2.5 py-1 rounded-md font-semibold ${
-                        emailSubMode === 'signin'
-                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Masuk
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmailSubMode('signup');
-                        setErrorMsg(null);
-                      }}
-                      className={`px-2.5 py-1 rounded-md font-semibold ${
-                        emailSubMode === 'signup'
-                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Daftar Akun
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmailSubMode('reset');
-                        setErrorMsg(null);
-                      }}
-                      className={`px-2.5 py-1 rounded-md font-semibold ${
-                        emailSubMode === 'reset'
-                          ? 'bg-sky-50 text-sky-800 border border-sky-200'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Reset Sandi
-                    </button>
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailSubMode('signin');
+                          setErrorMsg(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-md font-semibold ${
+                          emailSubMode === 'signin'
+                            ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Masuk
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEmailSubMode('reset');
+                          setErrorMsg(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-md font-semibold ${
+                          emailSubMode === 'reset'
+                            ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Reset Sandi
+                      </button>
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      Hanya akun terdaftar
+                    </span>
                   </div>
 
                   <form onSubmit={handleEmailAuthSubmit} className="space-y-3.5">
-                    {emailSubMode === 'signup' && (
-                      <div>
-                        <label
-                          htmlFor="firebase-display-name"
-                          className="block text-xs font-semibold text-slate-700 mb-1"
-                        >
-                          Nama Operator
-                        </label>
-                        <input
-                          id="firebase-display-name"
-                          type="text"
-                          value={emailDisplayName}
-                          onChange={(e) => setEmailDisplayName(e.target.value)}
-                          placeholder="Admin Bagian Umum"
-                          maxLength={120}
-                          className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
-                        />
-                      </div>
-                    )}
-
                     <div>
                       <label
                         htmlFor="firebase-email-input"
                         className="block text-xs font-semibold text-slate-700 mb-1"
                       >
-                        Email Admin
+                        Email Admin Terdaftar
                       </label>
                       <div className="relative">
                         <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -752,9 +830,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
                             value={emailPassword}
                             onChange={(e) => setEmailPassword(e.target.value)}
                             placeholder="Minimal 6 karakter"
-                            autoComplete={
-                              emailSubMode === 'signup' ? 'new-password' : 'current-password'
-                            }
+                            autoComplete="current-password"
                             required
                             className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:border-sky-600 focus:outline-none"
                           />
@@ -788,9 +864,7 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
                         <span>
                           {emailSubMode === 'signin'
                             ? 'Masuk dengan Email & Sandi'
-                            : emailSubMode === 'signup'
-                              ? 'Daftarkan Akun Email'
-                              : 'Kirim Email Reset Sandi'}
+                            : 'Kirim Email Reset Sandi'}
                         </span>
                       )}
                     </button>
@@ -799,9 +873,9 @@ export const AdminLoginView: React.FC<AdminLoginViewProps> = ({
               )}
 
               <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 space-y-1">
-                <p className="font-semibold text-slate-800">Cloud Firestore (Tanpa Authorized Domains)</p>
+                <p className="font-semibold text-slate-800">Akses Khusus Akun Terdaftar</p>
                 <p className="leading-relaxed">
-                  Login Email &amp; Kata Sandi berjalan langsung di semua domain (termasuk Vercel) dan menyinkronkan data TPP ke Cloud Firestore setelah provider Email/Password diaktifkan di Firebase Console.
+                  Pendaftaran akun admin baru dikelola dari dalam <strong>Dasbor</strong> setelah admin masuk. Akun yang belum terdaftar tidak dapat membuat akses baru dari halaman login ini.
                 </p>
               </div>
             </div>

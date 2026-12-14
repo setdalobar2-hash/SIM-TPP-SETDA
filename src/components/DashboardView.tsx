@@ -20,6 +20,14 @@ import {
   Globe,
   RefreshCw,
   ExternalLink,
+  Users,
+  UserPlus,
+  Trash2,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  UserCheck,
 } from 'lucide-react';
 import {
   BarChart,
@@ -51,6 +59,19 @@ import { SETDA_UNITS } from '../data/regulasiData';
 import { exportRekapitulasiPDF } from '../utils/exportReports';
 import { fetchSihawaDashboardApi } from '../services/sihawaApi';
 import type { SihawaDashboardPayload } from '../types/sihawa';
+import {
+  createServerAdminAccount,
+  deleteServerAdminAccount,
+  fetchServerAdminAccounts,
+  type RegisteredAdminAccount,
+} from '../services/adminAuthApi';
+import {
+  listRegisteredFirebaseAdmins,
+  registerFirebaseAdminAccount,
+  revokeFirebaseAdminAccount,
+  type RegisteredFirebaseAdmin,
+  type UserProfileContext,
+} from '../services/firestoreService';
 
 interface DashboardViewProps {
   period: PeriodReport;
@@ -59,6 +80,17 @@ interface DashboardViewProps {
   auditLogs: AuditLogEntry[];
   paguSettings: PaguAnggaranConfig;
   deadlineSettings: DeadlineConfig;
+  sessionMode?: 'firebase' | 'server' | null;
+  serverToken?: string | null;
+  userProfile?: UserProfileContext | null;
+  onRecordAudit?: (payload: {
+    employeeId?: string;
+    employeeName: string;
+    nip?: string;
+    periodLabel: string;
+    action: AuditLogEntry['action'];
+    fieldSummary: string;
+  }) => Promise<void> | void;
   onUpdatePaguSettings: (next: { monthlyPagu: number; yearlyPagu: number }) => Promise<void> | void;
   onUpdateDeadlineSettings: (next: {
     deadlineDay: number;
@@ -179,6 +211,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   auditLogs,
   paguSettings,
   deadlineSettings,
+  sessionMode,
+  serverToken,
+  userProfile,
+  onRecordAudit,
   onUpdatePaguSettings,
   onUpdateDeadlineSettings,
   onNavigate,
@@ -215,6 +251,175 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [sihawaLive, setSihawaLive] = useState<SihawaDashboardPayload | null>(null);
   const [sihawaLoading, setSihawaLoading] = useState<boolean>(false);
   const [sihawaError, setSihawaError] = useState<string | null>(null);
+
+  // Daftar & Registrasi Akun Admin (dipindahkan dari menu Login Admin ke Dasbor)
+  const [serverAccounts, setServerAccounts] = useState<RegisteredAdminAccount[]>([]);
+  const [firebaseAdmins, setFirebaseAdmins] = useState<RegisteredFirebaseAdmin[]>([]);
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [accountsNotice, setAccountsNotice] = useState<string | null>(null);
+  const [confirmDeleteAccountId, setConfirmDeleteAccountId] = useState<string | null>(null);
+  const [deletingAccountId, setDeletingAccountId] = useState<string | null>(null);
+
+  const [showRegisterAdminModal, setShowRegisterAdminModal] = useState(false);
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminUnit, setNewAdminUnit] = useState('Bagian Umum Setda');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminRole, setNewAdminRole] = useState<'ADMIN BAGIAN UMUM' | 'OPERATOR'>(
+    'ADMIN BAGIAN UMUM'
+  );
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [newAdminPasswordConfirm, setNewAdminPasswordConfirm] = useState('');
+  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
+  const [registerModalError, setRegisterModalError] = useState<string | null>(null);
+  const [isRegisteringAdmin, setIsRegisteringAdmin] = useState(false);
+
+  const loadAdminAccounts = async () => {
+    setAccountsLoading(true);
+    setAccountsError(null);
+    try {
+      if (sessionMode === 'server' && serverToken) {
+        const list = await fetchServerAdminAccounts(serverToken);
+        setServerAccounts(list);
+      } else if (sessionMode === 'firebase' && userProfile) {
+        const list = await listRegisteredFirebaseAdmins(userProfile);
+        setFirebaseAdmins(list);
+      }
+    } catch (err) {
+      setAccountsError(
+        err instanceof Error ? err.message : 'Gagal memuat daftar akun admin terdaftar.'
+      );
+    } finally {
+      setAccountsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadAdminAccounts();
+  }, [sessionMode, serverToken, userProfile?.uid]);
+
+  const handleOpenRegisterAdminModal = () => {
+    setNewAdminName('');
+    setNewAdminUnit('Bagian Umum Setda');
+    setNewAdminEmail('');
+    setNewAdminRole('ADMIN BAGIAN UMUM');
+    setNewAdminPassword('');
+    setNewAdminPasswordConfirm('');
+    setShowNewAdminPassword(false);
+    setRegisterModalError(null);
+    setShowRegisterAdminModal(true);
+  };
+
+  const handleRegisterAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegisterModalError(null);
+    setAccountsNotice(null);
+
+    const cleanName = newAdminName.trim();
+    if (cleanName.length < 2) {
+      setRegisterModalError('Nama Admin / Operator minimal 2 karakter.');
+      return;
+    }
+    if (newAdminPassword.length < 6) {
+      setRegisterModalError('Kata sandi minimal 6 karakter.');
+      return;
+    }
+    if (newAdminPassword !== newAdminPasswordConfirm) {
+      setRegisterModalError('Konfirmasi kata sandi tidak sama.');
+      return;
+    }
+
+    setIsRegisteringAdmin(true);
+    try {
+      if (sessionMode === 'server' && serverToken) {
+        const created = await createServerAdminAccount(serverToken, {
+          adminName: cleanName,
+          unit: newAdminUnit.trim() || 'Bagian Umum Setda',
+          password: newAdminPassword,
+        });
+        setShowRegisterAdminModal(false);
+        setAccountsNotice(
+          `Akun admin "${created.adminName}" berhasil didaftarkan dan kini muncul pada menu Login Admin.`
+        );
+        await loadAdminAccounts();
+        void onRecordAudit?.({
+          employeeName: `Akun Admin: ${created.adminName}`,
+          periodLabel: period.label,
+          action: 'CREATE',
+          fieldSummary: `Pendaftaran akun admin baru (${created.unit || 'Bagian Umum Setda'}) dari Dasbor`,
+        });
+      } else if (sessionMode === 'firebase' && userProfile) {
+        const cleanEmail = newAdminEmail.trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+          setRegisterModalError('Alamat email admin wajib diisi dengan format yang valid.');
+          setIsRegisteringAdmin(false);
+          return;
+        }
+        const created = await registerFirebaseAdminAccount(userProfile, {
+          displayName: cleanName,
+          email: cleanEmail,
+          password: newAdminPassword,
+          role: newAdminRole,
+        });
+        setShowRegisterAdminModal(false);
+        setAccountsNotice(
+          `Akun "${created.displayName}" (${created.email}) berhasil didaftarkan. Email verifikasi telah dikirim ke alamat tersebut.`
+        );
+        await loadAdminAccounts();
+        void onRecordAudit?.({
+          employeeName: `Akun Admin: ${created.displayName}`,
+          periodLabel: period.label,
+          action: 'CREATE',
+          fieldSummary: `Pendaftaran akun ${created.role} (${created.email}) dari Dasbor`,
+        });
+      }
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        setRegisterModalError('Alamat email tersebut sudah terdaftar di Firebase Authentication.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setRegisterModalError('Provider Email/Password belum diaktifkan di Firebase Console.');
+      } else {
+        setRegisterModalError(
+          err instanceof Error ? err.message : 'Gagal mendaftarkan akun admin baru.'
+        );
+      }
+    } finally {
+      setIsRegisteringAdmin(false);
+    }
+  };
+
+  const handleDeleteAdminAccount = async (targetId: string, targetLabel: string) => {
+    setAccountsError(null);
+    setAccountsNotice(null);
+    setDeletingAccountId(targetId);
+    try {
+      if (sessionMode === 'server' && serverToken) {
+        await deleteServerAdminAccount(serverToken, targetId);
+        setAccountsNotice(`Akun admin "${targetLabel}" berhasil dihapus dari daftar login.`);
+      } else if (sessionMode === 'firebase' && userProfile) {
+        await revokeFirebaseAdminAccount(userProfile, targetId);
+        setAccountsNotice(`Hak akses admin "${targetLabel}" berhasil dicabut.`);
+      }
+      setConfirmDeleteAccountId(null);
+      await loadAdminAccounts();
+      void onRecordAudit?.({
+        employeeName: `Akun Admin: ${targetLabel}`,
+        periodLabel: period.label,
+        action: 'DELETE',
+        fieldSummary: `Penghapusan/pencabutan akun admin dari daftar Dasbor`,
+      });
+    } catch (err) {
+      setAccountsError(
+        err instanceof Error ? err.message : 'Gagal menghapus akun admin.'
+      );
+    } finally {
+      setDeletingAccountId(null);
+    }
+  };
 
   const loadSihawaLive = async (forceRefresh = false) => {
     setSihawaLoading(true);
@@ -1884,6 +2089,460 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </table>
         </div>
       </section>
+
+      {/* Daftar & Pendaftaran Akun Admin (Dipindahkan dari Login Admin ke Dasbor) */}
+      <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Users className="h-4 w-4 text-sky-700 shrink-0" />
+              <span>Daftar Akun Admin Terdaftar</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {sessionMode === 'server'
+                ? 'Hanya akun pada daftar ini yang ditampilkan dan dapat masuk melalui menu Login Admin.'
+                : 'Daftar akun administrator terdaftar pada workspace Cloud Firestore (hanya akun terdaftar yang dapat masuk).'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadAdminAccounts()}
+              disabled={accountsLoading}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${accountsLoading ? 'animate-spin' : ''}`} />
+              <span>Segarkan</span>
+            </button>
+            {(sessionMode === 'server' ||
+              (sessionMode === 'firebase' && userProfile?.role === 'ADMIN BAGIAN UMUM')) && (
+              <button
+                type="button"
+                onClick={handleOpenRegisterAdminModal}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800 transition-colors"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>Daftar Akun Admin</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(accountsNotice || accountsError) && (
+          <div className="px-5 pt-4">
+            {accountsNotice && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                  <span>{accountsNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAccountsNotice(null)}
+                  className="text-emerald-700 hover:text-emerald-900"
+                  aria-label="Tutup pemberitahuan"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {accountsError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 flex items-center justify-between gap-2">
+                <span>{accountsError}</span>
+                <button
+                  type="button"
+                  onClick={() => setAccountsError(null)}
+                  className="text-rose-700 hover:text-rose-900"
+                  aria-label="Tutup pesan galat"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          {sessionMode === 'server' ? (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                  <th className="py-2.5 px-4">Nama Admin / Operator</th>
+                  <th className="py-2.5 px-4">Bagian / Unit</th>
+                  <th className="py-2.5 px-4">Otoritas</th>
+                  <th className="py-2.5 px-4">Terdaftar</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {accountsLoading && serverAccounts.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500">
+                      Memuat daftar akun admin terdaftar...
+                    </td>
+                  </tr>
+                ) : serverAccounts.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500">
+                      Belum ada akun admin terdaftar.
+                    </td>
+                  </tr>
+                ) : (
+                  serverAccounts.map((acc) => {
+                    const canDelete =
+                      !acc.isEnv &&
+                      !acc.isCurrent &&
+                      serverAccounts.filter((item) => !item.isEnv).length > 1;
+                    return (
+                      <tr key={acc.id} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-4">
+                          <div className="flex items-center gap-2">
+                            <UserCheck className="h-4 w-4 text-sky-700 shrink-0" />
+                            <div>
+                              <p className="font-semibold text-slate-900">{acc.adminName}</p>
+                              {acc.isCurrent && (
+                                <p className="text-[11px] font-medium text-emerald-700">
+                                  Sedang Aktif
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-700">
+                          {acc.unit || 'Bagian Umum Setda'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-[11px] font-semibold text-sky-800">
+                          {acc.role}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-500">
+                          <p className="font-mono tabular-nums">
+                            {acc.isEnv
+                              ? 'Konfigurasi Server'
+                              : new Date(acc.createdAt).toLocaleDateString('id-ID', {
+                                  dateStyle: 'medium',
+                                })}
+                          </p>
+                          {acc.createdBy && (
+                            <p className="text-[11px] text-slate-400">Oleh: {acc.createdBy}</p>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {canDelete ? (
+                            confirmDeleteAccountId === acc.id ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={deletingAccountId === acc.id}
+                                  onClick={() => void handleDeleteAdminAccount(acc.id, acc.adminName)}
+                                  className="px-2.5 py-1 rounded bg-rose-600 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                                >
+                                  {deletingAccountId === acc.id ? 'Menghapus...' : 'Yakin Hapus'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteAccountId(null)}
+                                  className="px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAccountId(acc.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Hapus</span>
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-[11px] text-slate-400">
+                              {acc.isCurrent ? 'Sesi Aktif' : 'Akun Utama'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                  <th className="py-2.5 px-4">Nama Admin / Operator</th>
+                  <th className="py-2.5 px-4">Email Terdaftar</th>
+                  <th className="py-2.5 px-4">Otoritas</th>
+                  <th className="py-2.5 px-4">Terdaftar</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {accountsLoading && firebaseAdmins.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500">
+                      Memuat daftar akun admin Cloud Firestore...
+                    </td>
+                  </tr>
+                ) : firebaseAdmins.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500">
+                      Belum ada daftar akun admin yang dimuat.
+                    </td>
+                  </tr>
+                ) : (
+                  firebaseAdmins.map((acc) => {
+                    const canRevoke =
+                      userProfile?.role === 'ADMIN BAGIAN UMUM' &&
+                      !acc.isCurrent &&
+                      !acc.isPrimaryRoot;
+                    return (
+                      <tr key={acc.uid} className="hover:bg-slate-50/80">
+                        <td className="py-2.5 px-4">
+                          <div className="flex items-center gap-2">
+                            <UserCheck className="h-4 w-4 text-sky-700 shrink-0" />
+                            <div>
+                              <p className="font-semibold text-slate-900">{acc.displayName}</p>
+                              {acc.isCurrent && (
+                                <p className="text-[11px] font-medium text-emerald-700">
+                                  Sedang Aktif
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-slate-700">
+                          {acc.email || '-'}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-[11px] font-semibold text-sky-800">
+                          {acc.role}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500">
+                          {new Date(acc.createdAt).toLocaleDateString('id-ID', {
+                            dateStyle: 'medium',
+                          })}
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {canRevoke ? (
+                            confirmDeleteAccountId === acc.uid ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={deletingAccountId === acc.uid}
+                                  onClick={() =>
+                                    void handleDeleteAdminAccount(acc.uid, acc.displayName)
+                                  }
+                                  className="px-2.5 py-1 rounded bg-rose-600 text-[11px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                                >
+                                  {deletingAccountId === acc.uid ? 'Memproses...' : 'Yakin Cabut'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteAccountId(null)}
+                                  className="px-2 py-1 rounded border border-slate-200 text-[11px] text-slate-600 hover:bg-slate-50"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAccountId(acc.uid)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-rose-200 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Cabut Admin</span>
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-[11px] text-slate-400">
+                              {acc.isCurrent ? 'Sesi Aktif' : 'Admin Utama'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+
+      {/* Modal Pendaftaran Akun Admin Baru (Dipindahkan dari Menu Login) */}
+      {showRegisterAdminModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Daftarkan Akun Admin Baru
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {sessionMode === 'server'
+                    ? 'Akun baru akan muncul pada pilihan akun terdaftar di menu Login Admin'
+                    : 'Akun baru didaftarkan ke Firebase Authentication & Cloud Firestore tanpa keluar dari sesi Anda'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRegisterAdminModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70"
+                aria-label="Tutup form pendaftaran akun admin"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRegisterAdminSubmit} className="p-5 space-y-4">
+              {registerModalError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {registerModalError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nama Admin / Operator
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={sessionMode === 'server' ? 60 : 120}
+                  value={newAdminName}
+                  onChange={(e) => setNewAdminName(e.target.value)}
+                  placeholder="Contoh: Operator Bagian Keuangan"
+                  className="w-full h-10 rounded-lg border border-slate-200 px-3 text-sm focus:border-sky-600 focus:outline-none"
+                />
+              </div>
+
+              {sessionMode === 'server' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Bagian / Unit Kerja
+                  </label>
+                  <select
+                    value={newAdminUnit}
+                    onChange={(e) => setNewAdminUnit(e.target.value)}
+                    className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:border-sky-600 focus:outline-none"
+                  >
+                    <option value="Bagian Umum Setda">Bagian Umum Setda</option>
+                    {SETDA_UNITS.map((unit) => (
+                      <option key={unit} value={unit}>
+                        {unit}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Alamat Email Admin
+                    </label>
+                    <div className="relative">
+                      <Mail className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="email"
+                        required
+                        value={newAdminEmail}
+                        onChange={(e) => setNewAdminEmail(e.target.value)}
+                        placeholder="admin.setda@lombokbaratkab.go.id"
+                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 text-sm focus:border-sky-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Otoritas Akun
+                    </label>
+                    <select
+                      value={newAdminRole}
+                      onChange={(e) =>
+                        setNewAdminRole(e.target.value as 'ADMIN BAGIAN UMUM' | 'OPERATOR')
+                      }
+                      className="w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 focus:border-sky-600 focus:outline-none"
+                    >
+                      <option value="ADMIN BAGIAN UMUM">ADMIN BAGIAN UMUM</option>
+                      <option value="OPERATOR">OPERATOR</option>
+                    </select>
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Kata Sandi (Minimal 6 Karakter)
+                </label>
+                <div className="relative">
+                  <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showNewAdminPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={newAdminPassword}
+                    onChange={(e) => setNewAdminPassword(e.target.value)}
+                    placeholder="Minimal 6 karakter"
+                    className="w-full h-10 pl-9 pr-10 rounded-lg border border-slate-200 text-sm focus:border-sky-600 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewAdminPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                    aria-label={showNewAdminPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                  >
+                    {showNewAdminPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Konfirmasi Kata Sandi
+                </label>
+                <div className="relative">
+                  <Lock className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showNewAdminPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={newAdminPasswordConfirm}
+                    onChange={(e) => setNewAdminPasswordConfirm(e.target.value)}
+                    placeholder="Ulangi kata sandi"
+                    className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 text-sm focus:border-sky-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowRegisterAdminModal(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isRegisteringAdmin}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-700 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-60"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>{isRegisteringAdmin ? 'Mendaftarkan...' : 'Daftarkan Akun'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal Pengaturan Pagu Anggaran Manual */}
       {showPaguModal && (

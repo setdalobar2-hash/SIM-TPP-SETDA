@@ -24,6 +24,7 @@ function resolveDataDir(): string {
 
 const DATA_DIR = resolveDataDir();
 const CREDENTIAL_FILE = path.join(DATA_DIR, 'admin-credential.json');
+const ACCOUNTS_FILE = path.join(DATA_DIR, 'admin-accounts.json');
 const AUDIT_FILE = path.join(DATA_DIR, 'audit-logs.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'pagu-settings.json');
 const DEADLINE_SETTINGS_FILE = path.join(DATA_DIR, 'deadline-settings.json');
@@ -45,8 +46,31 @@ interface StoredCredential {
   createdAt: string;
 }
 
+interface StoredAdminAccount {
+  id: string;
+  role: 'ADMIN BAGIAN UMUM';
+  adminName: string;
+  unit?: string;
+  salt: string;
+  hash: string;
+  algorithm: 'scrypt-v1';
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface PublicAdminAccount {
+  id: string;
+  adminName: string;
+  role: 'ADMIN BAGIAN UMUM';
+  unit?: string;
+  createdAt: string;
+  createdBy?: string;
+  isEnv?: boolean;
+}
+
 interface SessionClaims {
   jti: string;
+  accountId: string;
   role: string;
   adminName: string;
   iat: number;
@@ -124,6 +148,83 @@ function writeStoredCredential(cred: StoredCredential): void {
   fs.writeFileSync(CREDENTIAL_FILE, JSON.stringify(cred, null, 2), { mode: 0o600 });
 }
 
+function readStoredAccounts(): StoredAdminAccount[] {
+  ensureDataDir();
+  try {
+    if (fs.existsSync(ACCOUNTS_FILE)) {
+      const raw = fs.readFileSync(ACCOUNTS_FILE, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item): item is StoredAdminAccount =>
+            Boolean(item && item.id && item.adminName && item.salt && item.hash)
+        );
+      }
+    }
+  } catch {
+    // ignore corrupt read
+  }
+
+  // Migrate legacy single admin-credential.json if present
+  const legacy = readStoredCredential();
+  if (legacy) {
+    const migrated: StoredAdminAccount[] = [
+      {
+        id: 'adm-primary',
+        role: ADMIN_ROLE,
+        adminName: legacy.adminName || 'Operator Bagian Umum',
+        unit: 'Bagian Umum Setda',
+        salt: legacy.salt,
+        hash: legacy.hash,
+        algorithm: 'scrypt-v1',
+        createdAt: legacy.createdAt || new Date().toISOString(),
+        createdBy: 'Sistem',
+      },
+    ];
+    try {
+      fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(migrated, null, 2), { mode: 0o600 });
+    } catch {
+      // non-fatal on read-only FS
+    }
+    return migrated;
+  }
+
+  return [];
+}
+
+function writeStoredAccounts(accounts: StoredAdminAccount[]): void {
+  ensureDataDir();
+  fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(accounts, null, 2), { mode: 0o600 });
+}
+
+function listPublicAdminAccounts(): PublicAdminAccount[] {
+  const envPass = getEnvPasscode();
+  const stored = readStoredAccounts();
+  const list: PublicAdminAccount[] = [];
+  if (envPass.length > 0) {
+    list.push({
+      id: 'env-admin',
+      adminName: 'Operator Bagian Umum',
+      role: ADMIN_ROLE,
+      unit: 'Bagian Umum Setda',
+      createdAt: new Date(0).toISOString(),
+      createdBy: 'Environment Server',
+      isEnv: true,
+    });
+  }
+  for (const acc of stored) {
+    list.push({
+      id: acc.id,
+      adminName: acc.adminName,
+      role: acc.role,
+      unit: acc.unit,
+      createdAt: acc.createdAt,
+      createdBy: acc.createdBy,
+    });
+  }
+  return list;
+}
+
 function getEnvPasscode(): string {
   return (process.env.ADMIN_PASSCODE || '').trim();
 }
@@ -134,13 +235,17 @@ function constantTimeEqualsString(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
-function issueEncryptedSessionToken(adminName: string): {
+function issueEncryptedSessionToken(
+  adminName: string,
+  accountId = 'adm-primary'
+): {
   token: string;
   claims: SessionClaims;
 } {
   const now = Date.now();
   const claims: SessionClaims = {
     jti: crypto.randomUUID(),
+    accountId,
     role: ADMIN_ROLE,
     adminName,
     iat: now,
@@ -386,21 +491,22 @@ export function mountApiRoutes(app: Express): void {
   // Auth status endpoint (public metadata only, never exposes credentials)
   app.get('/api/auth/status', (req: Request, res: Response) => {
     const envPass = getEnvPasscode();
-    const stored = readStoredCredential();
+    const registeredAdmins = listPublicAdminAccounts();
     const token = extractBearerToken(req);
     const session = token ? verifyEncryptedSessionToken(token) : null;
 
     res.json({
       role: ADMIN_ROLE,
       hasEnvPasscode: envPass.length > 0,
-      needsSetup: envPass.length === 0 && stored === null,
+      needsSetup: registeredAdmins.length === 0,
       authenticated: session !== null,
-      adminName: session?.adminName || stored?.adminName || 'Operator Bagian Umum',
+      adminName: session?.adminName || registeredAdmins[0]?.adminName || 'Operator Bagian Umum',
       encryptionScheme: 'AES-256-GCM + Scrypt + HMAC-SHA256',
+      registeredAdmins,
     });
   });
 
-  // First-run setup endpoint (only active when ADMIN_PASSCODE env is unset and no credential stored yet)
+  // First-run setup endpoint (only active when no env passcode and no accounts registered yet)
   app.post('/api/auth/setup', (req: Request, res: Response) => {
     if (getEnvPasscode().length > 0) {
       res.status(409).json({
@@ -408,9 +514,10 @@ export function mountApiRoutes(app: Express): void {
       });
       return;
     }
-    if (readStoredCredential() !== null) {
+    const existingAccounts = readStoredAccounts();
+    if (existingAccounts.length > 0) {
       res.status(409).json({
-        error: 'Kredensial ADMIN BAGIAN UMUM sudah diaktifkan. Silakan login.',
+        error: 'Akun ADMIN BAGIAN UMUM sudah terdaftar. Silakan masuk menggunakan akun yang terdaftar.',
       });
       return;
     }
@@ -428,25 +535,39 @@ export function mountApiRoutes(app: Express): void {
     }
 
     const { salt, hash } = hashWithScrypt(password);
+    const nowIso = new Date().toISOString();
+    const firstAccount: StoredAdminAccount = {
+      id: 'adm-primary',
+      role: ADMIN_ROLE,
+      adminName,
+      unit: 'Bagian Umum Setda',
+      salt,
+      hash,
+      algorithm: 'scrypt-v1',
+      createdAt: nowIso,
+      createdBy: 'Aktivasi Awal',
+    };
+    writeStoredAccounts([firstAccount]);
     writeStoredCredential({
       role: ADMIN_ROLE,
       adminName,
       salt,
       hash,
       algorithm: 'scrypt-v1',
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     });
 
-    const { token, claims } = issueEncryptedSessionToken(adminName);
+    const { token, claims } = issueEncryptedSessionToken(adminName, firstAccount.id);
     res.status(201).json({
       token,
+      accountId: claims.accountId,
       role: claims.role,
       adminName: claims.adminName,
       expiresAt: claims.exp,
     });
   });
 
-  // Encrypted Admin Login
+  // Encrypted Admin Login (restricted strictly to registered accounts)
   app.post('/api/auth/login', (req: Request, res: Response) => {
     const clientKey = getClientKey(req);
     if (!checkRateLimit(clientKey)) {
@@ -457,6 +578,8 @@ export function mountApiRoutes(app: Express): void {
     }
 
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const accountIdInput =
+      typeof req.body?.accountId === 'string' ? req.body.accountId.trim() : '';
     const adminNameInput =
       typeof req.body?.adminName === 'string' ? req.body.adminName.trim() : '';
 
@@ -466,20 +589,34 @@ export function mountApiRoutes(app: Express): void {
     }
 
     const envPass = getEnvPasscode();
-    const stored = readStoredCredential();
+    const storedAccounts = readStoredAccounts();
 
-    if (envPass.length > 0) {
+    if (envPass.length === 0 && storedAccounts.length === 0) {
+      res.status(409).json({
+        error: 'Belum ada akun ADMIN BAGIAN UMUM yang terdaftar. Silakan lakukan aktivasi awal.',
+      });
+      return;
+    }
+
+    // Match env-admin explicitly if selected (or if no stored accounts exist)
+    const wantsEnvAdmin =
+      envPass.length > 0 &&
+      (accountIdInput === 'env-admin' ||
+        (!accountIdInput &&
+          (adminNameInput.toLowerCase() === 'operator bagian umum' ||
+            storedAccounts.length === 0)));
+
+    if (wantsEnvAdmin) {
       if (!constantTimeEqualsString(password, envPass)) {
         recordFailedAttempt(clientKey);
-        res.status(401).json({ error: 'Sandi ADMIN BAGIAN UMUM tidak sesuai.' });
+        res.status(401).json({ error: 'Sandi akun admin tidak sesuai.' });
         return;
       }
       loginAttempts.delete(clientKey);
-      const resolvedName =
-        adminNameInput.length > 0 ? adminNameInput.slice(0, 60) : 'Operator Bagian Umum';
-      const { token, claims } = issueEncryptedSessionToken(resolvedName);
+      const { token, claims } = issueEncryptedSessionToken('Operator Bagian Umum', 'env-admin');
       res.json({
         token,
+        accountId: claims.accountId,
         role: claims.role,
         adminName: claims.adminName,
         expiresAt: claims.exp,
@@ -487,14 +624,21 @@ export function mountApiRoutes(app: Express): void {
       return;
     }
 
-    if (!stored) {
-      res.status(409).json({
-        error: 'Akun ADMIN BAGIAN UMUM belum diaktifkan. Silakan lakukan aktivasi sandi pertama kali.',
+    const targetAccount = accountIdInput
+      ? storedAccounts.find((a) => a.id === accountIdInput)
+      : storedAccounts.find(
+          (a) => a.adminName.toLowerCase() === adminNameInput.toLowerCase()
+        );
+
+    if (!targetAccount) {
+      recordFailedAttempt(clientKey);
+      res.status(401).json({
+        error: 'Akun admin tidak terdaftar. Pilih akun yang terdaftar di sistem.',
       });
       return;
     }
 
-    const valid = verifyScrypt(password, stored.salt, stored.hash);
+    const valid = verifyScrypt(password, targetAccount.salt, targetAccount.hash);
     if (!valid) {
       recordFailedAttempt(clientKey);
       res.status(401).json({ error: 'Sandi ADMIN BAGIAN UMUM tidak sesuai.' });
@@ -502,11 +646,13 @@ export function mountApiRoutes(app: Express): void {
     }
 
     loginAttempts.delete(clientKey);
-    const resolvedName =
-      adminNameInput.length > 0 ? adminNameInput.slice(0, 60) : stored.adminName;
-    const { token, claims } = issueEncryptedSessionToken(resolvedName);
+    const { token, claims } = issueEncryptedSessionToken(
+      targetAccount.adminName,
+      targetAccount.id
+    );
     res.json({
       token,
+      accountId: claims.accountId,
       role: claims.role,
       adminName: claims.adminName,
       expiresAt: claims.exp,
@@ -521,6 +667,94 @@ export function mountApiRoutes(app: Express): void {
         revokedTokenIds.add(claims.jti);
       }
     }
+    res.json({ ok: true });
+  });
+
+  // Protected Admin Account Registry (managed from inside the Dashboard)
+  app.get('/api/auth/accounts', requireAdminAuth, (req: AuthenticatedRequest, res: Response) => {
+    const list = listPublicAdminAccounts().map((acc) => ({
+      ...acc,
+      isCurrent: acc.id === req.adminSession?.accountId,
+    }));
+    res.json({ accounts: list });
+  });
+
+  app.post('/api/auth/accounts', requireAdminAuth, (req: AuthenticatedRequest, res: Response) => {
+    const adminNameRaw =
+      typeof req.body?.adminName === 'string' ? req.body.adminName.trim() : '';
+    const unitRaw = typeof req.body?.unit === 'string' ? req.body.unit.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (adminNameRaw.length < 2 || adminNameRaw.length > 60) {
+      res.status(400).json({ error: 'Nama akun admin harus 2 sampai 60 karakter.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Kata sandi akun minimal 6 karakter.' });
+      return;
+    }
+
+    const existing = listPublicAdminAccounts();
+    if (existing.some((a) => a.adminName.toLowerCase() === adminNameRaw.toLowerCase())) {
+      res.status(409).json({ error: 'Nama akun admin tersebut sudah terdaftar.' });
+      return;
+    }
+
+    const stored = readStoredAccounts();
+    const { salt, hash } = hashWithScrypt(password);
+    const created: StoredAdminAccount = {
+      id: `adm-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      role: ADMIN_ROLE,
+      adminName: adminNameRaw,
+      unit: unitRaw ? unitRaw.slice(0, 80) : 'Bagian Umum Setda',
+      salt,
+      hash,
+      algorithm: 'scrypt-v1',
+      createdAt: new Date().toISOString(),
+      createdBy: req.adminSession?.adminName || 'Admin Bagian Umum',
+    };
+
+    writeStoredAccounts([...stored, created]);
+
+    const publicAccount: PublicAdminAccount = {
+      id: created.id,
+      adminName: created.adminName,
+      role: created.role,
+      unit: created.unit,
+      createdAt: created.createdAt,
+      createdBy: created.createdBy,
+    };
+    res.status(201).json({ account: publicAccount });
+  });
+
+  app.delete('/api/auth/accounts/:id', requireAdminAuth, (req: AuthenticatedRequest, res: Response) => {
+    const targetId = String(req.params.id || '').trim();
+    if (!targetId) {
+      res.status(400).json({ error: 'ID akun admin tidak valid.' });
+      return;
+    }
+    if (targetId === 'env-admin') {
+      res.status(400).json({ error: 'Akun environment server tidak dapat dihapus dari aplikasi.' });
+      return;
+    }
+    if (req.adminSession?.accountId === targetId) {
+      res.status(400).json({ error: 'Akun yang sedang aktif digunakan tidak dapat dihapus.' });
+      return;
+    }
+
+    const stored = readStoredAccounts();
+    const exists = stored.some((a) => a.id === targetId);
+    if (!exists) {
+      res.status(404).json({ error: 'Akun admin tidak ditemukan.' });
+      return;
+    }
+
+    if (getEnvPasscode().length === 0 && stored.length <= 1) {
+      res.status(400).json({ error: 'Minimal satu akun admin harus tetap terdaftar.' });
+      return;
+    }
+
+    writeStoredAccounts(stored.filter((a) => a.id !== targetId));
     res.json({ ok: true });
   });
 

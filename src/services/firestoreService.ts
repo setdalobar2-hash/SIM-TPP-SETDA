@@ -1,4 +1,12 @@
-import { User } from 'firebase/auth';
+import { deleteApp, initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth as getSecondaryAuth,
+  sendEmailVerification,
+  signOut as signOutSecondary,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -17,6 +25,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   AuditLogEntry,
   DailyAttendanceCell,
@@ -34,6 +43,17 @@ export interface UserProfileContext {
   email: string;
   photoURL?: string;
   role: 'OPERATOR' | 'ADMIN BAGIAN UMUM';
+}
+
+export interface RegisteredFirebaseAdmin {
+  uid: string;
+  displayName: string;
+  email: string;
+  role: 'OPERATOR' | 'ADMIN BAGIAN UMUM';
+  grantedBy?: string;
+  createdAt: string;
+  isCurrent: boolean;
+  isPrimaryRoot?: boolean;
 }
 
 const VALID_ID_RE = /^[a-zA-Z0-9_\-]+$/;
@@ -240,6 +260,23 @@ export async function syncUserProfile(user: User): Promise<UserProfileContext> {
     handleFirestoreError(err, OperationType.WRITE, privatePath);
   }
 
+  if (isBootstrappedAdmin) {
+    const adminDocPath = `admins/${uid}`;
+    const adminRef = doc(db, 'admins', uid);
+    try {
+      const adminSnap = await getDoc(adminRef);
+      if (!adminSnap.exists()) {
+        await setDoc(adminRef, {
+          uid,
+          grantedBy: uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      console.warn(`Non-fatal admin registry sync warning (${adminDocPath}):`, err);
+    }
+  }
+
   return {
     uid,
     displayName,
@@ -247,6 +284,204 @@ export async function syncUserProfile(user: User): Promise<UserProfileContext> {
     photoURL,
     role: resolvedRole,
   };
+}
+
+export async function listRegisteredFirebaseAdmins(
+  currentUser: UserProfileContext
+): Promise<RegisteredFirebaseAdmin[]> {
+  const results = new Map<string, RegisteredFirebaseAdmin>();
+
+  results.set(currentUser.uid, {
+    uid: currentUser.uid,
+    displayName: currentUser.displayName,
+    email: currentUser.email,
+    role: currentUser.role,
+    createdAt: new Date().toISOString(),
+    isCurrent: true,
+    isPrimaryRoot: currentUser.email.toLowerCase() === 'setdalobar2@gmail.com',
+  });
+
+  if (currentUser.role !== 'ADMIN BAGIAN UMUM') {
+    return Array.from(results.values());
+  }
+
+  try {
+    const adminsSnap = await getDocs(collection(db, 'admins'));
+    await Promise.all(
+      adminsSnap.docs.map(async (adminDoc) => {
+        const targetUid = String(adminDoc.data()?.uid || adminDoc.id);
+        if (!targetUid) return;
+        const grantedBy =
+          typeof adminDoc.data()?.grantedBy === 'string' ? adminDoc.data().grantedBy : undefined;
+        const adminCreatedAt =
+          typeof adminDoc.data()?.createdAt?.toDate === 'function'
+            ? adminDoc.data().createdAt.toDate().toISOString()
+            : new Date().toISOString();
+
+        try {
+          const [userSnap, privSnap] = await Promise.all([
+            getDoc(doc(db, 'users', targetUid)),
+            getDoc(doc(db, 'users', targetUid, 'private', 'info')).catch(() => null),
+          ]);
+          const uData = userSnap.exists() ? userSnap.data() : null;
+          const pData = privSnap && privSnap.exists() ? privSnap.data() : null;
+          const email =
+            typeof pData?.email === 'string'
+              ? pData.email
+              : targetUid === currentUser.uid
+                ? currentUser.email
+                : '';
+          results.set(targetUid, {
+            uid: targetUid,
+            displayName: String(
+              uData?.displayName ||
+                (email ? email.split('@')[0] : '') ||
+                (targetUid === currentUser.uid ? currentUser.displayName : 'Admin Terdaftar')
+            ),
+            email,
+            role:
+              uData?.role === 'OPERATOR' || uData?.role === 'ADMIN BAGIAN UMUM'
+                ? uData.role
+                : 'ADMIN BAGIAN UMUM',
+            grantedBy,
+            createdAt:
+              typeof uData?.createdAt?.toDate === 'function'
+                ? uData.createdAt.toDate().toISOString()
+                : adminCreatedAt,
+            isCurrent: targetUid === currentUser.uid,
+            isPrimaryRoot: email.toLowerCase() === 'setdalobar2@gmail.com',
+          });
+        } catch {
+          results.set(targetUid, {
+            uid: targetUid,
+            displayName:
+              targetUid === currentUser.uid ? currentUser.displayName : `Admin (${targetUid.slice(0, 8)})`,
+            email: targetUid === currentUser.uid ? currentUser.email : '',
+            role: 'ADMIN BAGIAN UMUM',
+            grantedBy,
+            createdAt: adminCreatedAt,
+            isCurrent: targetUid === currentUser.uid,
+          });
+        }
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'admins');
+  }
+
+  return Array.from(results.values()).sort((a, b) =>
+    a.isCurrent === b.isCurrent ? a.displayName.localeCompare(b.displayName) : a.isCurrent ? -1 : 1
+  );
+}
+
+export async function registerFirebaseAdminAccount(
+  currentUser: UserProfileContext,
+  input: {
+    displayName: string;
+    email: string;
+    password: string;
+    role: 'ADMIN BAGIAN UMUM' | 'OPERATOR';
+  }
+): Promise<RegisteredFirebaseAdmin> {
+  if (currentUser.role !== 'ADMIN BAGIAN UMUM') {
+    throw new Error('Hanya ADMIN BAGIAN UMUM yang dapat mendaftarkan akun admin baru.');
+  }
+
+  const cleanEmail = input.email.trim().toLowerCase().slice(0, 200);
+  const cleanName = input.displayName.trim().slice(0, 120) || cleanEmail.split('@')[0] || 'Admin Baru';
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Alamat email admin tidak valid.');
+  }
+  if (input.password.length < 6) {
+    throw new Error('Kata sandi minimal 6 karakter.');
+  }
+
+  const secondaryApp = initializeApp(
+    firebaseConfig,
+    `siptpp-admin-reg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  );
+  const secondaryAuth = getSecondaryAuth(secondaryApp);
+  let newUid = '';
+
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, input.password);
+    newUid = cred.user.uid;
+    await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+    await sendEmailVerification(cred.user).catch(() => {});
+  } finally {
+    await signOutSecondary(secondaryAuth).catch(() => {});
+    await deleteApp(secondaryApp).catch(() => {});
+  }
+
+  if (!newUid) {
+    throw new Error('Gagal membuat akun autentikasi Firebase.');
+  }
+
+  const userPath = `users/${newUid}`;
+  try {
+    await setDoc(doc(db, 'users', newUid), {
+      uid: newUid,
+      displayName: cleanName,
+      role: input.role,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, userPath);
+  }
+
+  const privatePath = `users/${newUid}/private/info`;
+  try {
+    await setDoc(doc(db, 'users', newUid, 'private', 'info'), {
+      uid: newUid,
+      email: cleanEmail,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, privatePath);
+  }
+
+  if (input.role === 'ADMIN BAGIAN UMUM') {
+    const adminPath = `admins/${newUid}`;
+    try {
+      await setDoc(doc(db, 'admins', newUid), {
+        uid: newUid,
+        grantedBy: currentUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, adminPath);
+    }
+  }
+
+  return {
+    uid: newUid,
+    displayName: cleanName,
+    email: cleanEmail,
+    role: input.role,
+    grantedBy: currentUser.uid,
+    createdAt: new Date().toISOString(),
+    isCurrent: false,
+  };
+}
+
+export async function revokeFirebaseAdminAccount(
+  currentUser: UserProfileContext,
+  targetUid: string
+): Promise<void> {
+  if (currentUser.role !== 'ADMIN BAGIAN UMUM') {
+    throw new Error('Hanya ADMIN BAGIAN UMUM yang dapat menghapus akses admin.');
+  }
+  if (targetUid === currentUser.uid) {
+    throw new Error('Akun yang sedang aktif digunakan tidak dapat dihapus.');
+  }
+  const adminPath = `admins/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', targetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, adminPath);
+  }
 }
 
 export async function ensureWorkspaceInitialized(

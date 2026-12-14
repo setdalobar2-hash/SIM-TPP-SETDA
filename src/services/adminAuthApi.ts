@@ -1,5 +1,16 @@
 import type { AuditLogEntry, DeadlineConfig, PaguAnggaranConfig } from '../types/tpp';
 
+export interface RegisteredAdminAccount {
+  id: string;
+  adminName: string;
+  role: 'ADMIN BAGIAN UMUM';
+  unit?: string;
+  createdAt: string;
+  createdBy?: string;
+  isEnv?: boolean;
+  isCurrent?: boolean;
+}
+
 export interface ServerAuthStatus {
   role: 'ADMIN BAGIAN UMUM';
   hasEnvPasscode: boolean;
@@ -7,10 +18,12 @@ export interface ServerAuthStatus {
   authenticated: boolean;
   adminName: string;
   encryptionScheme: string;
+  registeredAdmins: RegisteredAdminAccount[];
 }
 
 export interface ServerLoginResponse {
   token: string;
+  accountId?: string;
   role: 'ADMIN BAGIAN UMUM';
   adminName: string;
   expiresAt: number;
@@ -73,7 +86,8 @@ export async function setupServerAdminPasscode(
 
 export async function loginServerAdmin(
   adminName: string,
-  password: string
+  password: string,
+  accountId?: string
 ): Promise<ServerLoginResponse> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
@@ -81,7 +95,7 @@ export async function loginServerAdmin(
       Accept: 'application/json',
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ adminName, password }),
+    body: JSON.stringify({ accountId, adminName, password }),
   });
   return parseSafeJson<ServerLoginResponse>(res);
 }
@@ -94,6 +108,50 @@ export async function logoutServerAdmin(token: string): Promise<void> {
       Authorization: `Bearer ${token}`,
     },
   }).catch(() => {});
+}
+
+export async function fetchServerAdminAccounts(
+  token: string
+): Promise<RegisteredAdminAccount[]> {
+  const res = await fetch('/api/auth/accounts', {
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  const data = await parseSafeJson<{ accounts?: RegisteredAdminAccount[] }>(res);
+  return Array.isArray(data.accounts) ? data.accounts : [];
+}
+
+export async function createServerAdminAccount(
+  token: string,
+  payload: { adminName: string; unit?: string; password: string }
+): Promise<RegisteredAdminAccount> {
+  const res = await fetch('/api/auth/accounts', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseSafeJson<{ account: RegisteredAdminAccount }>(res);
+  return data.account;
+}
+
+export async function deleteServerAdminAccount(
+  token: string,
+  accountId: string
+): Promise<void> {
+  const res = await fetch(`/api/auth/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'DELETE',
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  await parseSafeJson<{ ok: boolean }>(res);
 }
 
 export async function fetchServerAuditLogs(token: string): Promise<AuditLogEntry[]> {

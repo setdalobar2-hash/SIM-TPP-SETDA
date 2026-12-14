@@ -1375,6 +1375,10 @@ export default function App() {
               auditLogs={auditLogs}
               paguSettings={paguSettings}
               deadlineSettings={deadlineSettings}
+              sessionMode={sessionMode}
+              serverToken={serverToken}
+              userProfile={userProfile}
+              onRecordAudit={recordAudit}
               onUpdatePaguSettings={handleUpdatePaguSettings}
               onUpdateDeadlineSettings={handleUpdateDeadlineSettings}
               onNavigate={setActiveTab}
