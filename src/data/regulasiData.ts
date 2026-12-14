@@ -201,6 +201,22 @@ export const SK_BESARAN_TPP_SETDA: SkTppRule[] = [
     besaranTpp: 700000,
     keterangan: 'SK Bupati 100.3.3.2/348/BPKAD/2025 Bag. 9 No. 4',
   },
+  {
+    id: 'pppk-5',
+    kelompok: 'PPPK',
+    kelasJabatan: 5,
+    jabatanPattern: 'PPPK Kelas Jabatan 5',
+    besaranTpp: 700000,
+    keterangan: 'SK Bupati 100.3.3.2/348/BPKAD/2025 Bag. 9 No. 5',
+  },
+  {
+    id: 'pppk-4',
+    kelompok: 'PPPK',
+    kelasJabatan: 4,
+    jabatanPattern: 'PPPK Kelas Jabatan 4',
+    besaranTpp: 700000,
+    keterangan: 'SK Bupati 100.3.3.2/348/BPKAD/2025 Bag. 9 No. 6',
+  },
 ];
 
 export interface DisciplineRateRule {
@@ -292,6 +308,8 @@ export function getAllowedSkTppValues(
       8: 750000,
       7: 725000,
       6: 700000,
+      5: 700000,
+      4: 700000,
     };
     const val = pppkMap[kelasJabatan] ?? 700000;
     const alternates = kelasJabatan === 7 ? [700000] : [];

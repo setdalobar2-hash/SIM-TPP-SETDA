@@ -13,10 +13,12 @@ import {
 } from './types/tpp';
 import {
   DEFAULT_SIGNATORIES,
+  buildNovember2026OfficialEmployees,
   buildOktober2026OfficialEmployees,
   buildPemetaanEmployeesForPeriod,
   createInitialPeriods,
   isMatchesPemetaanOrder,
+  needsNovemberOfficialMigration,
   needsOktoberOfficialMigration,
 } from './data/setdaOktober2026';
 import { getAllowedSkTppValues, getExpectedPph21Rate } from './data/regulasiData';
@@ -77,10 +79,10 @@ const MONTH_NAMES = [
 
 function getDefaultActivePeriodId(list: PeriodReport[]): string {
   return (
-    list.find((p) => p.id === '2026-10')?.id ||
     list.find((p) => p.id === '2026-11')?.id ||
+    list.find((p) => p.id === '2026-10')?.id ||
     list[0]?.id ||
-    '2026-10'
+    '2026-11'
   );
 }
 
@@ -715,8 +717,56 @@ export default function App() {
     [activePeriod, userProfile, sessionMode, recordAudit]
   );
 
+  const handleRestoreNovemberOfficial = useCallback(
+    (targetPeriod?: PeriodReport) => {
+      const target = targetPeriod || activePeriod;
+      if (!target) return;
+
+      const cal = getMonthCalendar(target.bulan, target.tahun);
+      const nextEmployees = buildNovember2026OfficialEmployees('pem-2026-11');
+      const nextLogs: Record<string, Record<number, DailyAttendanceCell>> = {};
+      for (const emp of nextEmployees) {
+        nextLogs[emp.id] = generateSampleMonthlyLogsFromPenalties(emp.penalties, cal);
+      }
+
+      const updatedPeriod: PeriodReport = {
+        ...target,
+        employees: nextEmployees,
+        dailyLogs: nextLogs,
+        signatories: {
+          ...DEFAULT_SIGNATORIES,
+          tanggalSurat: target.label || 'November 2026',
+          statusValidasiBkpsdm: 'SESUAI',
+        },
+        updatedAt: new Date().toISOString(),
+      };
+
+      setPeriods((prevList) =>
+        prevList.map((p) => (p.id === updatedPeriod.id ? updatedPeriod : p))
+      );
+
+      if (userProfile && sessionMode === 'firebase') {
+        void replacePeriodRosterInFirestore(userProfile.uid, updatedPeriod)
+          .catch((err) => console.warn('Background replacePeriodRosterInFirestore failed:', err))
+          .finally(() => setPersistSyncTick((t) => t + 1));
+      }
+
+      if (!targetPeriod) {
+        void recordAudit({
+          employeeName: `Form Validasi (${nextEmployees.length} ASN)`,
+          periodLabel: updatedPeriod.label,
+          action: 'UPDATE',
+          fieldSummary:
+            'Penyesuaian data & potongan Form Validasi November 2026 sesuai dokumen resmi Setda (111 PNS + 26 PPPK)',
+        });
+      }
+    },
+    [activePeriod, userProfile, sessionMode, recordAudit]
+  );
+
   // Otomatis menyelaraskan periode 2026-10 ke dataset resmi Oktober 2026 (129 ASN),
-  // dan periode 2026-11+ ke urutan Pemetaan Setda November 2026 (137 ASN)
+  // periode 2026-11 ke dataset resmi November 2026 (111 PNS + 26 PPPK = 137 ASN),
+  // dan periode 2026-12+ ke urutan Pemetaan Setda November 2026 (137 ASN)
   useEffect(() => {
     if (!authReady || !userProfile || !activePeriod) return;
     if (sessionMode === 'firebase') {
@@ -742,7 +792,15 @@ export default function App() {
       return;
     }
 
-    if (activePeriod.id >= '2026-11') {
+    if (activePeriod.id === '2026-11') {
+      if (needsNovemberOfficialMigration(activePeriod) || needsEmptyCloudRecovery) {
+        migratedPeriodKeysRef.current.add(migKey);
+        handleRestoreNovemberOfficial(activePeriod);
+      }
+      return;
+    }
+
+    if (activePeriod.id >= '2026-12') {
       const needsOrderMigration = !isMatchesPemetaanOrder(activePeriod.employees);
       if (needsOrderMigration || needsEmptyCloudRecovery) {
         migratedPeriodKeysRef.current.add(migKey);
@@ -762,6 +820,7 @@ export default function App() {
     cloudSyncedPeriodIds,
     cloudEmptyPeriodIds,
     handleApplyPemetaanRoster,
+    handleRestoreNovemberOfficial,
     handleRestoreOktoberOfficial,
   ]);
 
@@ -1393,13 +1452,18 @@ export default function App() {
               onDeleteEmployee={handleDeleteEmployee}
               onSyncFromCalculator={() => handleSyncCalculatorToValidation([])}
               onApplyPemetaanRoster={
-                activePeriod.id >= '2026-11'
+                activePeriod.id >= '2026-12'
                   ? () => handleApplyPemetaanRoster(true)
                   : undefined
               }
               onRestoreOktoberOfficial={
                 activePeriod.id === '2026-10'
                   ? () => handleRestoreOktoberOfficial()
+                  : undefined
+              }
+              onRestoreNovemberOfficial={
+                activePeriod.id === '2026-11'
+                  ? () => handleRestoreNovemberOfficial()
                   : undefined
               }
               onUpdateBkpsdmStatus={handleUpdateBkpsdmStatus}

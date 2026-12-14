@@ -417,7 +417,7 @@ const RAW_PEMETAAN_NOV_2026: PemetaanRawRow[] = [
     },
   ],
   [120, 'DEWI KOMALA SARI, S.E.', '198510182009012004', 'III/b', 'PNS', 'Bagian Protokol & Komunikasi Pimpinan', 'Penelaah Teknis Kebijakan', 7],
-  [121, 'MUHAMMAD BUSYAIRI, S.IP.,MPubAdmin(Pol)', '198302132011011010', 'III/c', 'PNS', 'Bagian Protokol & Komunikasi Pimpinan', 'Pranata Hubungan Masyarakat Ahli Muda', 9, undefined, null, 'Tugas Belajar'],
+  [121, 'MUHAMMAD BUSYAIRI, S.IP.,MPubAdmin(Pol)', '198302132011011010', 'III/c', 'PNS', 'Bagian Protokol & Komunikasi Pimpinan', 'Pranata Hubungan Masyarakat Ahli Muda', 9],
   [122, 'NURMAYANI, S.Adm', '198104072009012005', 'III/a', 'PNS', 'Bagian Protokol & Komunikasi Pimpinan', 'Pengadministrasi Perkantoran', 5],
   [123, 'LALU BUDI DARMA, S.I.Kom', '197907282009011007', 'III/a', 'PNS', 'Bagian Protokol & Komunikasi Pimpinan', 'Penelaah Teknis Kebijakan', 7],
   [124, 'ERA REFORMASIANTI, S.Pt', '199806052024212044', 'IX', 'PPPK', 'Bagian Protokol & Komunikasi Pimpinan', 'Pranata Hub Masyarakat Ahli Pertama', 7],
@@ -437,6 +437,88 @@ const RAW_PEMETAAN_NOV_2026: PemetaanRawRow[] = [
   [136, 'FARIS DENANDA ADITYA FIRDAUS, S.Kom', '199703242024211018', 'IX', 'PPPK', 'Bagian Perencanaan & Keuangan', 'Analis Kebijakan Ahli Pertama', 7],
   [137, 'SULFAS TRIANI RAMBIATI, S.E.', '198506102024212031', 'IX', 'PPPK', 'Bagian Perencanaan & Keuangan', 'Perencana Ahli Pertama', 7],
 ];
+
+// Potongan Kedisiplinan & Kepatuhan Resmi Form Validasi November 2026
+// (FORM_VALIDASI_TPP_SETDA_NOVEMBER_2026.pdf: 111 PNS + 26 PPPK = 137 ASN)
+const RAW_NOVEMBER_2026_PENALTIES: Record<number, Partial<AttendancePenalties>> = {
+  3: { tl1: 1 }, // H. SUBARDI, S.K.M., M.Kes (PNS)
+  4: { tl2: 1 }, // H. MUHAMAD FAJAR TAUFIK, S.H.,M.Ed (PNS)
+  6: { tk: 1 }, // ROSARIA INDAH, SSTP. (PNS)
+  7: { tk: 2 }, // FITRI SOFIAWATI, S.T (PNS)
+  8: { tl1: 4, tl3: 1 }, // AYU PRADITA, SSTP (PNS)
+  11: { tk: 1 }, // SABRI (PNS)
+  12: { none: 1 }, // HENDRY PERMADIYANTO (PNS)
+  13: { tl1: 2, tl2: 3, tl3: 1 }, // IVAN RENALDI SUDARSO, S.Tr.IP (PNS)
+  14: { tl1: 1 }, // I GUSTI AYU DEA KANIA UTAMI, S.Tr.I.P (PNS)
+  16: { tl1: 4, tl2: 3 }, // MARZUKI (PNS)
+  20: { tk: 2 }, // Dr. MUTMA'INNAH, S.Pd.,M.P.Mat (PNS)
+  21: { tl2: 3 }, // NELLIFANI, S.Pd (PNS)
+  23: { tk: 1, tl1: 2, none: 1 }, // MURSIDIN, S.Adm (PNS)
+  25: { tl2: 1, tl3: 2 }, // INDRA FAUZI, S.E (PNS)
+  26: { tk: 2, tl1: 1, tl2: 1 }, // AHMAD, S.IP (PNS)
+  28: { tk: 2 }, // RAHMATULLAH ADI SAPUTRA, S.Kom (PPPK)
+  33: { tl1: 1 }, // ANISA WINDRADINI, S.H (PNS)
+  34: { tl1: 1, tl2: 1, tl3: 2 }, // DAHLIA NUR, S.H (PNS)
+  36: { tl1: 2, tl2: 6, tl3: 4, p2: 1 }, // SUHARTA WIJAYA, S.H (PNS)
+  37: { tl1: 3, tl2: 1 }, // HESTI LESTARI, S.H (PNS)
+  38: { tl2: 1, tl3: 1, p1: 1 }, // FAIZAH (PNS)
+  39: { tl1: 1 }, // MUH.HIDAYAT, S.H (PPPK)
+  43: { tl1: 1 }, // EKA SUPRIHASTINI, S.E.,M.Ak (PNS)
+  44: { tl1: 4, p1: 1 }, // ISMAYATI (PNS)
+  45: { tl1: 1 }, // HERNAWATI, S.E (PNS)
+  46: { tl1: 2 }, // YUSNIDAR PRIHARTOMO, S.Adm (PNS)
+  47: { tl1: 3 }, // NI NENGAH SUTIARTINI (PNS)
+  48: { tl2: 1, tl3: 1, none: 1 }, // LALU ASRI WIJAYA (PNS)
+  49: { tl1: 2, none: 3 }, // Hj. ZULAIPAH, S.Adm (PNS)
+  50: { tl1: 1 }, // RUSTAMAJI (PNS)
+  52: { tl1: 1, tl3: 1 }, // ANANG NUGROHO, S.Kom (PPPK)
+  53: { tl1: 3 }, // IDA EKAWATI, S.Adm. (PPPK)
+  55: { tl1: 2, tl2: 2, none: 1 }, // I MADE DWI KARIYANA, S.STP (PNS)
+  57: { none: 1 }, // WIDYA PERMANA, S.T., M.Ak (PNS)
+  58: { tk: 1 }, // I MADE HATA SATRYAWAN, S.Si (PNS)
+  59: { tl2: 1 }, // IDA AYU KOMANG. ENDANG C, S.T (PNS)
+  60: { tl1: 7 }, // FAIZAH, S.T (PNS)
+  65: { tl1: 2 }, // ROHMAD ZAENURI, A.Md (PNS)
+  66: { tk: 3, tl1: 1, tl2: 2, tl3: 1, none: 3 }, // IRWANTO (PNS)
+  67: { tl1: 1, tl2: 3, tl3: 1 }, // LALU SUKARMA, S.IP (PNS)
+  69: { tl1: 3, tl2: 2 }, // ZAENUDIN (PNS)
+  70: { tl1: 2, none: 2 }, // MAHMUD HURRY, S.Adm (PPPK)
+  72: { tl1: 1 }, // BAIQ TRIA RURIN PRIHATINI, S.STP (PNS)
+  73: { tl1: 5, tl2: 1 }, // SURACHMAD ENDRA BACHREYSI, S.STP (PNS)
+  74: { tk: 1, tl2: 1, tl3: 1, none: 2 }, // LALU ILING SWAPRANA, A.Md (PNS)
+  76: { tl1: 1, tl2: 1, tl5: 1 }, // NI KOMANG MURTINI (PNS)
+  77: { tl1: 1, tl2: 1, none: 1 }, // NETTY HERAWATI (PNS)
+  80: { tk: 1, tl2: 1, p1: 6, p2: 1, none: 2 }, // MAISUR (PNS)
+  81: { none: 1 }, // ROHANIA, S.Adm (PNS)
+  82: { tl1: 5, none: 3 }, // ANDRI FRESTIANTO (PNS)
+  83: { p1: 2 }, // BAIQ ANJAR SRI KATON, S.I.Kom (PNS)
+  84: { tl1: 8 }, // YULIAWATI, S.H (PNS)
+  85: { tl1: 1 }, // WIWIK (PNS)
+  87: { tl3: 1 }, // YUNG INDRA JAYA (PNS)
+  89: { tl2: 1, p1: 1 }, // SITI ROHANAH (PNS)
+  93: { tl2: 2, p1: 1 }, // SUANDI YUSUF (PNS)
+  94: { tl1: 2, p1: 2 }, // MUHAMMAD TAUFIK (PNS)
+  95: { tk: 5, tl5: 1, none: 3 }, // I MADE TEGES (PNS)
+  97: { tl1: 3 }, // SAPIURAHMAN, A.Md (PPPK)
+  102: { tk: 3 }, // SULISTIONO PRIHARTONO, S.STP (PNS)
+  103: { tl1: 2, tl2: 2 }, // AGUS SURYAWAN, S.E (PNS)
+  106: { tk: 13, none: 2 }, // M. FAHMI, S.T. (PNS)
+  107: { tl1: 1 }, // LALU AZIS FITRIADI, S.Adm (PNS)
+  109: { none: 3 }, // LALU ARYSMAN (PNS)
+  110: { tl1: 2, tl2: 2, tl3: 3 }, // RISKA YULIANTI, S.Kom (PNS)
+  113: { tk: 1, p1: 3, p2: 1 }, // MARZUKI (PNS)
+  114: { tk: 2 }, // TINA YULIA, S.Adm (PPPK)
+  115: { p1: 1 }, // YATI HANDAYANI, S.Sos. (PPPK)
+  117: { tl1: 1, p2: 1, p3: 1, none: 1 }, // HARY SUHARMAN, S.I.P (PPPK)
+  118: { none: 1 }, // RULLY MAHENDRA, S.E. (PNS)
+  119: { tl3: 1 }, // MUZAFFAR MAULIDI, S.Pd (PNS)
+  122: { tl1: 1 }, // NURMAYANI, S.Adm (PNS)
+  124: { tl1: 3 }, // ERA REFORMASIANTI, S.Pt (PPPK)
+  125: { none: 1 }, // KURNIAWAN, S.HI (PPPK)
+  130: { p1: 3 }, // LALU MARADIAN KURNIAWAN, A.Md (PNS)
+  136: { tl1: 1, tl2: 1 }, // FARIS DENANDA ADITYA FIRDAUS, S.Kom (PPPK)
+  137: { tl1: 2 }, // SULFAS TRIANI RAMBIATI, S.E. (PPPK)
+};
 
 function makeOktoberOfficialRecord(
   periodPrefix: string,
@@ -637,6 +719,7 @@ export function isMatchesPemetaanOrder(employees: EmployeeRecord[]): boolean {
     if (emp.nama.trim() !== target[1].trim()) return false;
     if (emp.nip.replace(/\D/g, '') !== target[2].replace(/\D/g, '')) return false;
     if (emp.golongan !== target[3]) return false;
+    if (emp.kategori !== target[4]) return false;
     if (emp.jabatan.trim() !== target[6].trim()) return false;
     if (emp.kelasJabatan !== target[7]) return false;
     if ((emp.penalties?.apel ?? 0) !== 0) return false;
@@ -760,10 +843,120 @@ const FISCAL_MONTH_NAMES = [
   'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
 
-export function createInitialPeriods(): PeriodReport[] {
-  const novEmployees: EmployeeRecord[] = RAW_PEMETAAN_NOV_2026.map((r) =>
-    makePemetaanRecord('pem-2026-11', r)
+export function buildNovember2026OfficialEmployees(periodPrefix = 'pem-2026-11'): EmployeeRecord[] {
+  return RAW_PEMETAAN_NOV_2026.map((row) =>
+    makePemetaanRecord(periodPrefix, row, {
+      skp: 'BAIK',
+      penalties: RAW_NOVEMBER_2026_PENALTIES[row[0]] || {},
+      plt: row[9] ?? null,
+      tptgr: 0,
+    })
   );
+}
+
+export function isMatchesNovember2026Official(employees: EmployeeRecord[]): boolean {
+  if (employees.length !== RAW_PEMETAAN_NOV_2026.length) return false;
+  for (let i = 0; i < RAW_PEMETAAN_NOV_2026.length; i++) {
+    const emp = employees[i];
+    const row = RAW_PEMETAAN_NOV_2026[i];
+    if (!emp || emp.no !== row[0]) return false;
+    if (emp.nama.trim() !== row[1].trim()) return false;
+    if (emp.nip.replace(/\D/g, '') !== row[2].replace(/\D/g, '')) return false;
+    if (emp.golongan !== row[3]) return false;
+    if (emp.kategori !== row[4]) return false;
+    if (emp.jabatan.trim() !== row[6].trim()) return false;
+    if (emp.kelasJabatan !== row[7]) return false;
+    const expectedTpp =
+      row[8] ?? getAllowedSkTppValues(row[4], row[7], row[5], row[6]).primary;
+    if (emp.tppDasar !== expectedTpp) return false;
+    if (emp.skp !== 'BAIK') return false;
+    if ((emp.tptgr ?? 0) !== 0) return false;
+
+    const expPen: AttendancePenalties = {
+      ...EMPTY_PENALTIES,
+      ...(RAW_NOVEMBER_2026_PENALTIES[row[0]] || {}),
+      apel: 0,
+    };
+    for (const key of Object.keys(EMPTY_PENALTIES) as Array<keyof AttendancePenalties>) {
+      if ((emp.penalties?.[key] ?? 0) !== expPen[key]) return false;
+    }
+
+    const expPlt = row[9] ?? null;
+    if (Boolean(emp.plt) !== Boolean(expPlt)) return false;
+    if (emp.plt && expPlt) {
+      if (
+        emp.plt.jabatanPlt !== expPlt.jabatanPlt ||
+        emp.plt.tppPltDasar !== expPlt.tppPltDasar ||
+        emp.plt.skpPlt !== expPlt.skpPlt ||
+        emp.plt.potPltPersen !== expPlt.potPltPersen
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function needsNovemberOfficialMigration(period: PeriodReport): boolean {
+  const { employees, signatories } = period;
+  if (!isMatchesPemetaanOrder(employees)) return true;
+  if (
+    signatories?.tanggalSurat !== 'November 2026' ||
+    signatories?.sekdaNama !== DEFAULT_SIGNATORIES.sekdaNama ||
+    signatories?.sekdaNip !== DEFAULT_SIGNATORIES.sekdaNip
+  ) {
+    return true;
+  }
+
+  // Pastikan setiap baris memiliki nominal TPP Dasar & PLT resmi serta seluruh Lembar PPPK (26 ASN)
+  // benar-benar identik dengan Form Validasi November 2026 (mencegah data lama Firestore tetap bertahan).
+  const penaltyKeys = Object.keys(EMPTY_PENALTIES) as Array<keyof AttendancePenalties>;
+  for (let i = 0; i < RAW_PEMETAAN_NOV_2026.length; i++) {
+    const emp = employees[i];
+    const row = RAW_PEMETAAN_NOV_2026[i];
+    const expectedTpp =
+      row[8] ?? getAllowedSkTppValues(row[4], row[7], row[5], row[6]).primary;
+    if (emp.tppDasar !== expectedTpp) return true;
+
+    const expPlt = row[9] ?? null;
+    if (Boolean(emp.plt) !== Boolean(expPlt)) return true;
+    if (emp.plt && expPlt) {
+      if (
+        emp.plt.jabatanPlt !== expPlt.jabatanPlt ||
+        emp.plt.tppPltDasar !== expPlt.tppPltDasar ||
+        emp.plt.skpPlt !== expPlt.skpPlt ||
+        emp.plt.potPltPersen !== expPlt.potPltPersen
+      ) {
+        return true;
+      }
+    }
+
+    if (row[4] === 'PPPK') {
+      if (emp.skp !== 'BAIK' || (emp.tptgr ?? 0) !== 0) return true;
+      const expPen: AttendancePenalties = {
+        ...EMPTY_PENALTIES,
+        ...(RAW_NOVEMBER_2026_PENALTIES[row[0]] || {}),
+        apel: 0,
+      };
+      for (const k of penaltyKeys) {
+        if ((emp.penalties?.[k] ?? 0) !== expPen[k]) return true;
+      }
+    }
+  }
+
+  // Deteksi sisa potongan kloningan Oktober / pra-resmi pada PNS penanda utama November 2026
+  const irwanto = employees.find((e) => e.no === 66 && e.kategori === 'PNS');
+  const fahmi = employees.find((e) => e.no === 106 && e.kategori === 'PNS');
+  const muzaffar = employees.find((e) => e.no === 119 && e.kategori === 'PNS');
+  if (!irwanto || irwanto.penalties.tk !== 3 || irwanto.penalties.none !== 3) return true;
+  if (!fahmi || fahmi.penalties.tk !== 13 || fahmi.penalties.none !== 2) return true;
+  if (!muzaffar || muzaffar.penalties.tl3 !== 1) return true;
+
+  return false;
+}
+
+export function createInitialPeriods(): PeriodReport[] {
+  const novEmployees: EmployeeRecord[] = buildNovember2026OfficialEmployees('pem-2026-11');
 
   const oktEmployees: EmployeeRecord[] = buildOktober2026OfficialEmployees('okt-2026-10');
 
@@ -832,7 +1025,7 @@ export function createInitialPeriods(): PeriodReport[] {
       label: 'November 2026',
       employees: novEmployees,
       dailyLogs: buildDailyLogsMap(novEmployees, 11, 2026),
-      signatories: { ...DEFAULT_SIGNATORIES, tanggalSurat: 'November 2026', statusValidasiBkpsdm: 'MENUNGGU' },
+      signatories: { ...DEFAULT_SIGNATORIES, tanggalSurat: 'November 2026', statusValidasiBkpsdm: 'SESUAI' },
       updatedAt: '2026-11-30T10:00:00Z',
     },
     {

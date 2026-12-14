@@ -30,6 +30,7 @@ import {
   classifyJabatanCategory,
 } from '../data/regulasiData';
 import {
+  isMatchesNovember2026Official,
   isMatchesOktober2026Official,
   isMatchesPemetaanOrder,
 } from '../data/setdaOktober2026';
@@ -77,6 +78,7 @@ interface ValidationFormViewProps {
   onSyncFromCalculator: () => void;
   onApplyPemetaanRoster?: () => void;
   onRestoreOktoberOfficial?: () => void;
+  onRestoreNovemberOfficial?: () => void;
   onUpdateBkpsdmStatus: (status: 'SESUAI' | 'TIDAK_SESUAI' | 'MENUNGGU') => void;
   onNavigate: (tab: ActiveTab) => void;
   isLoadingData?: boolean;
@@ -91,6 +93,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
   onSyncFromCalculator,
   onApplyPemetaanRoster,
   onRestoreOktoberOfficial,
+  onRestoreNovemberOfficial,
   onUpdateBkpsdmStatus,
   onNavigate,
   isLoadingData = false,
@@ -99,6 +102,10 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
   const matchesPemetaan = useMemo(() => isMatchesPemetaanOrder(period.employees), [period.employees]);
   const matchesOktoberOfficial = useMemo(
     () => isMatchesOktober2026Official(period.employees),
+    [period.employees]
+  );
+  const matchesNovemberOfficial = useMemo(
+    () => isMatchesNovember2026Official(period.employees),
     [period.employees]
   );
   const [viewMode, setViewMode] = useState<'RINCI' | 'RINGKAS'>('RINCI');
@@ -486,6 +493,30 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                   {matchesOktoberOfficial
                     ? 'Data Resmi Okt-26 Aktif (129 ASN)'
                     : 'Pulihkan Data Resmi Okt-26'}
+                </span>
+              </button>
+            )}
+            {onRestoreNovemberOfficial && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRestoreNovemberOfficial();
+                  setSyncNotice(
+                    'Form Validasi November 2026 telah diselaraskan dengan dokumen resmi Setda (111 PNS + 26 PPPK).'
+                  );
+                  setTimeout(() => setSyncNotice(null), 5000);
+                }}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  matchesNovemberOfficial
+                    ? 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    : 'bg-amber-600 text-white hover:bg-amber-700'
+                }`}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>
+                  {matchesNovemberOfficial
+                    ? 'Data Resmi Nov-26 Aktif (137 ASN)'
+                    : 'Pulihkan Data Resmi Nov-26'}
                 </span>
               </button>
             )}
