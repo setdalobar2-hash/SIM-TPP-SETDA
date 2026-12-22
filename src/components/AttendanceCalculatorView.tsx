@@ -735,10 +735,14 @@ export const AttendanceCalculatorView: React.FC<AttendanceCalculatorViewProps> =
               {filteredEmployees.map((emp, idx) => {
                 const daysMap = resolvedDailyLogs[emp.id] || {};
                 const agg = aggregateAttendancePenalties(daysMap, calendar, emp.penalties);
-                const liveCalc = calculateEmployeeTPP({
-                  ...emp,
-                  penalties: agg,
-                });
+                const liveCalc = calculateEmployeeTPP(
+                  {
+                    ...emp,
+                    penalties: agg,
+                  },
+                  undefined,
+                  { periodId: period.id }
+                );
                 const unitShort = getCalculatorUnitShort(emp.unit, emp.jabatan);
 
                 return (

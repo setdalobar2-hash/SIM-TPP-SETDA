@@ -183,10 +183,14 @@ export function exportToExcel(period: PeriodReport, calculated: CalculatedEmploy
     { wch: 9 }, { wch: 14 }, { wch: 12 }, { wch: 10 }, { wch: 15 }, { wch: 16 }, { wch: 15 },
   ];
 
-  // Sheet 1: Semua ASN (Urutan Pemetaan)
+  // Sheet 1: Semua ASN
   const wsAll = XLSX.utils.json_to_sheet(mapRowsForExcel(calculated));
   wsAll['!cols'] = baseCols;
-  XLSX.utils.book_append_sheet(wb, wsAll, 'Semua ASN (Pemetaan)');
+  XLSX.utils.book_append_sheet(
+    wb,
+    wsAll,
+    period.id <= '2026-11' ? 'Semua ASN' : 'Semua ASN (Pemetaan)'
+  );
 
   // Sheet 2: PNS & CPNS
   const wsPns = XLSX.utils.json_to_sheet(mapRowsForExcel(pnsList));
@@ -273,7 +277,7 @@ export async function exportRekapitulasiPDF(
   } else if (scope === 'ALL') {
     groups.push({
       title:
-        period.id === '2026-10'
+        period.id <= '2026-11'
           ? `PNS, CPNS & PPPK (${calculated.length} ASN)`
           : `PNS, CPNS & PPPK - Urutan Pemetaan (${calculated.length} ASN)`,
       rows: calculated,

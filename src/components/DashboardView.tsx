@@ -498,7 +498,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     return sameYearPeriods.map((p) => {
       const calcList =
-        p.id === period.id ? calculated : calculateAllEmployees(p.employees);
+        p.id === period.id ? calculated : calculateAllEmployees(p.employees, { periodId: p.id });
       const brutoSum = calcList.reduce((s, e) => s + e.bruto, 0);
       const nettoSum = calcList.reduce((s, e) => s + e.jumlahTerima, 0);
       const potSum = calcList.reduce((s, e) => s + e.jmlPotTpp, 0);

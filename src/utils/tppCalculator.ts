@@ -32,17 +32,46 @@ export const EMPTY_PENALTIES: AttendancePenalties = {
   tpt: 0,
 };
 
+export interface CalculateTppOptions {
+  periodId?: string;
+  apelRatePercent?: number;
+}
+
+export function resolveApelRatePercent(
+  empId: string,
+  options?: CalculateTppOptions
+): number {
+  if (typeof options?.apelRatePercent === 'number') {
+    return options.apelRatePercent;
+  }
+  if (options?.periodId) {
+    return options.periodId >= '2026-11' ? 0.5 : 0.75;
+  }
+  if (
+    empId.startsWith('nov-2026-11-') ||
+    empId.startsWith('pem-2026-11-') ||
+    empId.startsWith('2026-11-') ||
+    empId.startsWith('pem-2026-12-') ||
+    empId.startsWith('2026-12-')
+  ) {
+    return 0.5;
+  }
+  return 0.75;
+}
+
 export function calculateEmployeeTPP(
   emp: EmployeeRecord,
-  duplicateNipSet: Set<string> = new Set()
+  duplicateNipSet: Set<string> = new Set(),
+  options?: CalculateTppOptions
 ): CalculatedEmployeeTPP {
   const kinerjaMax = Math.round(emp.tppDasar * 0.6);
   const disiplinMax = Math.round(emp.tppDasar * 0.4);
+  const apelRate = resolveApelRatePercent(emp.id, options);
 
   const p = emp.penalties;
   const pctDisiplin =
     p.tmkLebih12 * 3 +
-    p.apel * 0.75 +
+    p.apel * apelRate +
     p.tl1 * 0.25 +
     p.tl2 * 1 +
     p.tl3 * 1.25 +
@@ -247,7 +276,10 @@ export function calculateEmployeeTPP(
   };
 }
 
-export function calculateAllEmployees(employees: EmployeeRecord[]): CalculatedEmployeeTPP[] {
+export function calculateAllEmployees(
+  employees: EmployeeRecord[],
+  options?: CalculateTppOptions
+): CalculatedEmployeeTPP[] {
   const nipCounts = new Map<string, number>();
   for (const emp of employees) {
     const clean = emp.nip.replace(/\s+/g, '');
@@ -257,7 +289,7 @@ export function calculateAllEmployees(employees: EmployeeRecord[]): CalculatedEm
   for (const [nip, count] of nipCounts.entries()) {
     if (count > 1 && nip.length > 0) duplicateNipSet.add(nip);
   }
-  return employees.map((emp) => calculateEmployeeTPP(emp, duplicateNipSet));
+  return employees.map((emp) => calculateEmployeeTPP(emp, duplicateNipSet, options));
 }
 
 export function formatRupiah(amount: number): string {

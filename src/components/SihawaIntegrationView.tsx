@@ -559,7 +559,7 @@ export const SihawaIntegrationView: React.FC<SihawaIntegrationViewProps> = ({
 
     setSyncNotice(
       alsoSyncToValidation
-        ? `${matchedDailyLogs.length} catatan presensi & ${matchedTkOverrides.length} rekap TK SIHAWA berhasil disinkronkan ke Kalkulator Absensi dan Form Validasi TPP (kolom Apel Pagi dikosongkan).`
+        ? `${matchedDailyLogs.length} catatan presensi & ${matchedTkOverrides.length} rekap TK SIHAWA berhasil disinkronkan ke Kalkulator Absensi dan Form Validasi TPP.`
         : `${matchedDailyLogs.length} catatan presensi SIHAWA berhasil disinkronkan ke Kalkulator Absensi.`
     );
   };

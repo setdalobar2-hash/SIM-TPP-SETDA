@@ -345,8 +345,8 @@ export default function App() {
   );
 
   const calculated = useMemo(
-    () => calculateAllEmployees(activePeriod.employees),
-    [activePeriod.employees]
+    () => calculateAllEmployees(activePeriod.employees, { periodId: activePeriod.id }),
+    [activePeriod.employees, activePeriod.id]
   );
 
   const blockingIssueCount = useMemo(
@@ -723,7 +723,7 @@ export default function App() {
       if (!target) return;
 
       const cal = getMonthCalendar(target.bulan, target.tahun);
-      const nextEmployees = buildNovember2026OfficialEmployees('pem-2026-11');
+      const nextEmployees = buildNovember2026OfficialEmployees('nov-2026-11');
       const nextLogs: Record<string, Record<number, DailyAttendanceCell>> = {};
       for (const emp of nextEmployees) {
         nextLogs[emp.id] = generateSampleMonthlyLogsFromPenalties(emp.penalties, cal);
@@ -757,7 +757,7 @@ export default function App() {
           periodLabel: updatedPeriod.label,
           action: 'UPDATE',
           fieldSummary:
-            'Penyesuaian data & potongan Form Validasi November 2026 sesuai dokumen resmi Setda (111 PNS + 26 PPPK)',
+            'Penyesuaian data & potongan Form Validasi November 2026 sesuai dokumen resmi Setda (110 PNS + 18 PPPK = 128 ASN penerima TPP)',
         });
       }
     },
@@ -765,7 +765,7 @@ export default function App() {
   );
 
   // Otomatis menyelaraskan periode 2026-10 ke dataset resmi Oktober 2026 (129 ASN),
-  // periode 2026-11 ke dataset resmi November 2026 (111 PNS + 26 PPPK = 137 ASN),
+  // periode 2026-11 ke dataset resmi November 2026 (110 PNS + 18 PPPK = 128 ASN penerima TPP),
   // dan periode 2026-12+ ke urutan Pemetaan Setda November 2026 (137 ASN)
   useEffect(() => {
     if (!authReady || !userProfile || !activePeriod) return;
@@ -826,7 +826,7 @@ export default function App() {
 
   const handleSyncCalculatorToValidation = (holidays: number[]) => {
     const calendar = getMonthCalendar(activePeriod.bulan, activePeriod.tahun, holidays);
-    const shouldClearApel = activePeriod.id >= '2026-11';
+    const shouldClearApel = activePeriod.id >= '2026-12';
     const nextEmployees = activePeriod.employees.map((emp) => {
       const daysMap = activePeriod.dailyLogs[emp.id];
       if (!daysMap) return emp;
@@ -922,7 +922,7 @@ export default function App() {
               penalties: {
                 ...agg,
                 tk: finalTk,
-                apel: 0,
+                apel: p.id >= '2026-12' ? 0 : agg.apel,
               },
             };
           })
@@ -1070,7 +1070,9 @@ export default function App() {
   };
 
   const handleAutoFixAll = () => {
-    const currentCalc = calculateAllEmployees(activePeriod.employees);
+    const currentCalc = calculateAllEmployees(activePeriod.employees, {
+      periodId: activePeriod.id,
+    });
     const fixableCount = currentCalc.reduce(
       (acc, ce) => acc + ce.verificationIssues.filter((i) => i.autoFixable).length,
       0

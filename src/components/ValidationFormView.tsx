@@ -447,7 +447,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {period.id === '2026-10' ? 'Semua ASN' : 'Semua ASN · Pemetaan'} ({calculated.length})
+                {period.id <= '2026-11' ? 'Semua ASN' : 'Semua ASN · Pemetaan'} ({calculated.length})
               </button>
               <button
                 type="button"
@@ -502,7 +502,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                 onClick={() => {
                   onRestoreNovemberOfficial();
                   setSyncNotice(
-                    'Form Validasi November 2026 telah diselaraskan dengan dokumen resmi Setda (111 PNS + 26 PPPK).'
+                    'Form Validasi November 2026 telah diselaraskan dengan dokumen resmi Setda (110 PNS + 18 PPPK = 128 ASN penerima TPP).'
                   );
                   setTimeout(() => setSyncNotice(null), 5000);
                 }}
@@ -515,7 +515,7 @@ export const ValidationFormView: React.FC<ValidationFormViewProps> = ({
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>
                   {matchesNovemberOfficial
-                    ? 'Data Resmi Nov-26 Aktif (137 ASN)'
+                    ? 'Data Resmi Nov-26 Aktif (128 ASN)'
                     : 'Pulihkan Data Resmi Nov-26'}
                 </span>
               </button>

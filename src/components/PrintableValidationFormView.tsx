@@ -167,7 +167,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
       out.push({
         key: 'ALL',
         label:
-          period.id === '2026-10'
+          period.id <= '2026-11'
             ? `PNS, CPNS & PPPK (${unitFilteredRows.length} ASN)`
             : `PNS, CPNS & PPPK - Urutan Pemetaan (${unitFilteredRows.length} ASN)`,
         rows: unitFilteredRows,
@@ -188,7 +188,7 @@ export const PrintableValidationFormView: React.FC<PrintableValidationFormViewPr
       });
     }
     return out;
-  }, [sheetScope, unitFilteredRows]);
+  }, [period.id, sheetScope, unitFilteredRows]);
 
   const handleSyncCalculatorClick = () => {
     onSyncFromCalculator();

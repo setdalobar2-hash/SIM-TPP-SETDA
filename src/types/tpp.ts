@@ -47,7 +47,7 @@ export interface AttendancePenalties {
   tmkLebih12: number; // >12 hari alasan sah (3% per hari dari 40%)
   tk: number;         // Tanpa keterangan (5% per hari dari 100%)
   tmkc: number;       // TMK sebelum/sesudah cuti bersama (5% per hari dari 100%)
-  apel: number;       // Tidak apel pagi / ketidakhadiran apel (0.75% per hari dari 40%; SE: Masuk 07:46 WITA)
+  apel: number;       // Tidak apel pagi / ketidakhadiran apel (Okt 2026: 0.75%, Nov 2026+: 0.50% per hari dari 40%; SE: Masuk 07:46 WITA)
   tl1: number;        // 07:47-08:00 (tepat waktu <= 07:46; 0.25% per hari dari 40%)
   tl2: number;        // 08.01-08.30 (1% per hari dari 40%)
   tl3: number;        // 08.31-09.00 (1.25% per hari dari 40%)

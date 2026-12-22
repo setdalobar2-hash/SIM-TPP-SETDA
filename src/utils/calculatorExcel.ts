@@ -108,10 +108,14 @@ export function exportCalculatorToExcel(
   employees.forEach((emp, idx) => {
     const daysMap = resolvedDailyLogs[emp.id] || {};
     const agg: AttendancePenalties = aggregateAttendancePenalties(daysMap, calendar, emp.penalties);
-    const liveCalc = calculateEmployeeTPP({
-      ...emp,
-      penalties: agg,
-    });
+    const liveCalc = calculateEmployeeTPP(
+      {
+        ...emp,
+        penalties: agg,
+      },
+      undefined,
+      { periodId: period.id }
+    );
     const unitShort = getCalculatorUnitShort(emp.unit, emp.jabatan);
 
     const row: Array<string | number> = [
@@ -206,7 +210,11 @@ export function exportCalculatorToExcel(
     const unitShort = getCalculatorUnitShort(emp.unit, emp.jabatan);
     const daysMap = resolvedDailyLogs[emp.id] || {};
     const agg = aggregateAttendancePenalties(daysMap, calendar, emp.penalties);
-    const liveCalc = calculateEmployeeTPP({ ...emp, penalties: agg });
+    const liveCalc = calculateEmployeeTPP(
+      { ...emp, penalties: agg },
+      undefined,
+      { periodId: period.id }
+    );
     const entry = unitMap.get(unitShort) || {
       unit: unitShort,
       count: 0,
